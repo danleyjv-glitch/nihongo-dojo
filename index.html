@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nihongo dojo</title>
+<meta name="claude:search" content="A Japanese speaking and listening course written entirely in romaji (English letters): spaced-repetition word reviews, grammar lessons with exercises, listening and speaking drills, short stories with audio, and an AI conversation tutor. Learners keep separate profiles with streaks, XP and progress charts.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Klee+One:wght@400;600&family=Zen+Kaku+Gothic+New:wght@400;500;700;900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <a class="logo" href="#home"><b>N</b><span>Nihongo dojo</span></a>
+    <nav id="nav">
+      <a href="#home">Home</a>
+      <a href="#study">Review</a>
+      <a href="#words">Words</a>
+      <a href="#lessons">Lessons</a>
+      <a href="#listen">Listen &amp; speak</a>
+      <a href="#stories">Stories</a>
+      <a href="#tutor">Tutor</a>
+      <a href="#progress">Progress</a>
+    </nav>
+    <div class="me">
+      <span class="streak" id="hStreak" title="Day streak"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2c1 4 5 6 5 11a5 5 0 0 1-10 0c0-2 1-3.5 2-4.5 0 2 1 3 2 3-1-3 0-6 1-9.5z"/></svg><span>0</span></span>
+      <button class="ghost sm" id="hProfile" aria-label="Profile and settings">…</button>
+    </div>
+  </div>
+</header>
+
+<main id="view"><div class="wrap band"><p>Loading…</p></div></main>
+
+<footer><div class="wrap band small mut">
+  Everything is written in romaji (English letters). Audio uses your device's Japanese voice or Claude's voice. Progress saves in this browser, and to your account when the page runs on claude.ai.
+  <span id="syncState"></span>
+</div></footer>
+
+<dialog id="dlg"><div id="dlgBody"></div></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script src="js/kana.js"></script>
+<script src="js/data.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
