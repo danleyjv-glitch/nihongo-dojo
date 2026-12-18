@@ -10,7 +10,7 @@ const pick = a => a[Math.random() * a.length | 0];
 const pct = (a, b) => b ? Math.round(100 * a / b) : 0;
 const MIN = 6e4, DAY = 864e5;
 const dkey = (d = new Date()) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-const K = window.KANA;
+const K = window.KANA, A = window.ADAPT;
 const SPK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor" stroke="none"/><path d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12"/></svg>';
 const MIC = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor" stroke="none"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>';
 const spk = (jp, label = 'Play audio') => `<button class="icon ghost" data-say="${esc(jp)}" aria-label="${label}" data-need="voice">${SPK}</button>`;
@@ -48,11 +48,12 @@ const LS = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { } },
   del(k) { try { localStorage.removeItem(k); } catch { } },
 };
-const DEF = { newPerDay: 10, goal: 60, voice: 'auto', rate: 0.9, auto: true, tutor: 'quick', tlvl: 'N5' };
+const DEF = { newPerDay: 10, goal: 60, voice: 'auto', rate: 0.9, auto: true, adapt: true, tutor: 'quick', tlvl: 'N5' };
 const blank = name => ({ v: 1, name, t: Date.now(), xp: 0, days: {}, srs: {}, gram: {}, read: {}, rv: { n: 0, ok: 0 }, tutorN: 0, gen: [], set: { ...DEF } });
 function fix(s) {
   s.set = { ...DEF, ...(s.set || {}) };
-  for (const k of ['days', 'srs', 'gram', 'read']) s[k] = s[k] || {};
+  for (const k of ['days', 'srs', 'gram', 'read', 'sk', 'q']) s[k] = s[k] || {};
+  s.ear = typeof s.ear === 'number' ? s.ear : 1; // listening level
   s.rv = s.rv || { n: 0, ok: 0 }; s.gen = s.gen || []; s.xp = s.xp || 0; s.tutorN = s.tutorN || 0;
   return s;
 }
@@ -253,7 +254,55 @@ function dueList() {
   const now = Date.now();
   return Object.entries(S.srs).filter(([id, c]) => c.d <= now && ITEMS[id]).sort((a, b) => a[1].d - b[1].d).map(e => e[0]);
 }
-const newLeft = () => Math.max(0, S.set.newPerDay - (S.days[dkey()]?.n || 0));
+// How many new words today. Settled once a day so it doesn't move while you study.
+function newToday() {
+  const base = S.set.newPerDay;
+  if (!S.set.adapt) return { n: base, why: '' };
+  const d = today();
+  if (!d.nt || d.nt.base !== base) {
+    const past = Object.keys(S.days).filter(k => k < dkey()).sort().reverse().slice(0, 14).map(k => S.days[k]);
+    d.nt = { base, ...A.newTarget(base, past, dueList().length) };
+  }
+  return d.nt;
+}
+const newLeft = () => Math.max(0, newToday().n - (S.days[dkey()]?.n || 0));
+
+// ---------- adapting to the learner ----------
+const SKL = { read: 'Recognising words', listen: 'Listening', type: 'Recalling and spelling', speak: 'Speaking' };
+const SKMODE = { read: 'recog', listen: 'listen', type: 'produce', speak: 'speak' };
+const MODESK = { recog: 'read', listen: 'listen', produce: 'type', speak: 'speak' };
+const skillsHere = () => A.SKILLS.filter(k => k === 'listen' ? caps().voice : k === 'speak' ? !!dict : true);
+function practised(skill, ok) { A.recordSkill(S.sk, skill, ok); }
+const QS = {};
+LESSONS.forEach(l => l.qs.forEach(q => { QS[l.id + '|' + (q.q || q.tiles.join(' '))] = { q, l }; }));
+const qKey = (l, q) => l.id + '|' + (q.q || q.tiles.join(' '));
+function recordQ(key, ok) {
+  const r = A.questionResult(S.q[key], ok, Date.now(), dayDue);
+  if (r) S.q[key] = r; else delete S.q[key];
+}
+const missedQs = (dueOnly = true) => Object.keys(S.q).filter(k => QS[k] && (!dueOnly || S.q[k].d <= Date.now())).sort((a, b) => S.q[a].d - S.q[b].d);
+function todayPlan() {
+  const nl = newLeft(), weak = A.weakest(S.sk, skillsHere());
+  const p = A.plan({ due: dueList(), fresh: newQueue(nl), questions: missedQs(), canListen: caps().voice, known: learned(IDS), weak });
+  const n = (k, one, many) => k ? [`${k} ${k === 1 ? one : many}`] : [];
+  const parts = [...n(p.words.length, 'word to review', 'words to review'), ...n(p.fresh.length, 'new word', 'new words'), ...n(p.q.length, 'lesson question you missed', 'lesson questions you missed'), ...n(p.s, 'listening sentence', 'listening sentences')];
+  const list = parts.length > 1 ? parts.slice(0, -1).join(', ') + ' and ' + parts[parts.length - 1] : parts[0] || '';
+  const t = newToday(), why = [];
+  if (weak) why.push(`Includes extra practice for ${SKL[weak].toLowerCase()}, where you miss the most.`);
+  if (t.why === 'backlog') why.push(t.n ? 'Fewer new words today while you catch up on reviews.' : 'No new words today, so you can catch up on reviews.');
+  else if (t.why === 'hard') why.push('Fewer new words today, because recent ones have been hard to remember.');
+  else if (t.why === 'easy') why.push('A few more new words today, because you\'re remembering so well.');
+  return { ...p, list, why: why.join(' ') };
+}
+function startToday() {
+  const p = todayPlan(); if (!p.total) return toast('Nothing to practise right now.');
+  startQueue(A.interleave([...p.words], p.fresh, p.q.map(k => 'q:' + k), Array.from({ length: p.s }, (_, i) => 's:' + i)), { today: true });
+}
+function startQueue(queue, opt = {}) {
+  if (!queue.length) return toast('Nothing to practise here yet.');
+  SES = { queue, done: 0, stats: [0, 0, 0, 0, 0], ...opt };
+  if (location.hash === '#study') route(); else location.hash = '#study';
+}
 // New words: everyday phrases first, then N5 by topic, then N4.
 const newQueue = n => [...IDS].filter(id => !S.srs[id]).sort((a, b) => (ITEMS[b].lv - ITEMS[a].lv) || ((ITEMS[b].c === 'phrases') - (ITEMS[a].c === 'phrases'))).slice(0, n);
 
@@ -333,7 +382,7 @@ V.home = () => {
   const m = model(), d = today(), due = dueList().length, nl = newLeft(), L = level(S.xp);
   const ph = IDS.filter(id => ITEMS[id].c === 'phrases' || ITEMS[id].c === 'verbs');
   const w = ITEMS[ph[(Math.floor(Date.now() / DAY) * 7919) % ph.length]];
-  const nxt = nextLesson();
+  const nxt = nextLesson(), plan = todayPlan(), open = SES && SES.queue.length;
   const tiles = [
     ['#study', 'fukushuu', 'Review', `${m.wL} of ${IDS.length} words learned`, m.wL / IDS.length],
     ['#words', 'kotoba', 'Words', `${IDS.length} everyday words and phrases`, 0],
@@ -356,8 +405,9 @@ V.home = () => {
       </div>
       <div class="row small" style="justify-content:space-between"><span>Today's goal</span><span>${d.x} / ${S.set.goal} XP</span></div>
       <div class="bar" style="margin:6px 0 20px"><i style="width:${Math.min(100, pct(d.x, S.set.goal))}%"></i></div>
+      ${plan.total && !open ? `<p><b>Picked for you:</b> ${plan.list}. ${plan.why}</p>` : ''}
       <div class="row">
-        <a class="btn pri" href="#study">${due + nl ? `Start session (${due + nl})` : 'Open review'}</a>
+        ${open ? '<a class="btn pri" href="#study">Continue practice</a>' : plan.total ? '<button class="pri" id="today">Today\'s practice</button>' : '<a class="btn pri" href="#study">Open review</a>'}
         <a class="btn ghost" href="#lesson-${nxt.id}" style="color:#fff;border-color:rgba(255,255,255,.4)">Lesson ${LESSON[nxt.id].n}: ${esc(shortTitle(nxt.title))}</a>
       </div>
     </div>
@@ -378,6 +428,7 @@ V.home = () => {
       ${t[4] ? `<div class="bar ai"><i style="width:${Math.round(t[4] * 100)}%"></i></div>` : ''}</a>`).join('')}</div>
     <h3 style="margin-top:28px">Activity</h3>${heat()}
   </div></section>`);
+  const tb = $('#today'); if (tb) tb.onclick = startToday;
 };
 
 // ---------- REVIEW (spaced repetition over words) ----------
@@ -420,17 +471,15 @@ function startSes(n, extraOnly) {
 }
 function chooseMode(c) {
   if (!c) return 'intro';
-  const v = caps().voice, r = Math.random();
-  if (c.r < 2) return v && r < .4 ? 'listen' : 'recog';
-  if (r < .25) return 'recog';
-  if (r < .5 && v) return 'listen';
-  if (r < .72 && dict) return 'speak';
-  return 'produce';
+  const here = skillsHere();
+  if (c.r < 2) return here.includes('listen') && Math.random() < .4 ? 'listen' : 'recog';
+  return SKMODE[A.pickWeighted(A.skillWeights(S.sk, here))];
 }
 function showCard() {
   if (!SES.queue.length) return endSes();
+  if (/^[qs]:/.test(SES.queue[0])) return showExtra(SES.queue[0]);
   const id = SES.queue[0], it = ITEMS[id], c = S.srs[id];
-  SES.cur = id; SES.mode = SES.cram ? pick(['recog', 'produce']) : chooseMode(c); SES.rev = false; SES.sug = 0;
+  SES.cur = id; SES.mode = SES.force || (SES.cram ? pick(['recog', 'produce']) : chooseMode(c)); SES.rev = false; SES.sug = 0;
   const total = SES.done + SES.queue.length;
   const kind = { intro: 'New word', recog: 'What does this mean?', listen: 'Listen. What does it mean?', produce: 'How do you say this in Japanese?', speak: 'Say it in Japanese' }[SES.mode];
   view(`<section class="band"><div class="wrap stage">
@@ -494,6 +543,26 @@ function showCard() {
   SES.reveal = reveal;
   refreshCaps();
 }
+// A missed lesson question or a listening sentence inside a session.
+function showExtra(entry) {
+  const total = SES.done + SES.queue.length, isQ = entry[0] === 'q', key = entry.slice(2);
+  SES.cur = entry; SES.mode = 'extra'; SES.rev = false; SES.sug = 0;
+  view(`<section class="band"><div class="wrap stage">
+    <div class="progress"><span class="small mut">${SES.done} / ${total}</span><div class="bar"><i style="width:${pct(SES.done, total)}%"></i></div><button class="sm ghost" id="quit">End</button></div>
+    ${isQ ? `<div class="q"><div class="small mut">From lesson ${LESSON[QS[key].l.id].n}: ${esc(shortTitle(QS[key].l.title))}</div><div class="qbody"></div><div class="fb"></div></div>` : '<div class="flash" id="lf"></div>'}
+    <div id="act"></div>
+  </div></section>`);
+  $('#quit').onclick = () => { SES = null; location.hash = '#home'; };
+  const done = ok => {
+    SES.rev = true; SES.queue.shift(); SES.done++; SES.stats[ok ? 3 : 1]++; SES.cur = null;
+    addXP(ok ? 3 : 1, isQ ? undefined : 'listen');
+    $('#act').innerHTML = '<button class="pri" id="nx" style="width:100%;margin-top:14px">Next</button>';
+    $('#nx').onclick = showCard; $('#nx').focus();
+  };
+  if (isQ) mountQ($('.q'), QS[key].q, ok => { recordQ(key, ok); done(ok); });
+  else { const pool = sentencePool(); mountMeaning($('#lf'), pickSentence(pool), pool, done); }
+  refreshCaps();
+}
 function wordFull(it, hideWord) {
   return `${hideWord ? '' : `<div class="big" style="${romFs(it.r)}">${esc(it.r)}</div>`}
     <div class="ex" style="justify-content:center">${spk(it.k)}</div>
@@ -503,6 +572,7 @@ function grade(g) {
   const id = SES.cur, wasNew = !S.srs[id];
   if (!SES.cram || g === 1) S.srs[id] = schedule(S.srs[id], g);
   const d = today(); d.r++; S.rv.n++; if (g > 1) S.rv.ok++; if (wasNew) d.n++;
+  else { d.a = (d.a || 0) + 1; if (g > 1) d.o = (d.o || 0) + 1; if (MODESK[SES.mode]) practised(MODESK[SES.mode], g > 1); }
   SES.queue.shift(); SES.done++; SES.stats[g]++;
   const c = S.srs[id];
   if (c && c.s === 0 && c.d - Date.now() < 20 * MIN) SES.queue.splice(Math.min(SES.queue.length, 3 + (Math.random() * 3 | 0)), 0, id);
@@ -511,16 +581,16 @@ function grade(g) {
   showCard();
 }
 function endSes() {
-  const st = SES.stats, n = SES.done; SES = null;
+  const st = SES.stats, n = SES.done, nxt = SES.today && nextLesson(); SES = null;
   view(`<section class="band"><div class="wrap stage" style="text-align:center">
     <div class="jp" style="font-size:64px;color:var(--shu);line-height:1">otsukaresama!</div>
     <h1>Session complete</h1>
     <p class="mut">${n} cards · ${pct(n - st[1], n)}% recalled first time or better · ${today().x} XP today</p>
-    <div class="row" style="justify-content:center;margin-top:16px"><a class="btn pri" href="#home">Back home</a><a class="btn ghost" href="#listen">Listen &amp; speak</a><a class="btn ghost" href="#tutor">Chat with the tutor</a></div>
+    <div class="row" style="justify-content:center;margin-top:16px"><a class="btn pri" href="#home">Back home</a>${nxt ? `<a class="btn ghost" href="#lesson-${nxt.id}">Lesson ${LESSON[nxt.id].n}: ${esc(shortTitle(nxt.title))}</a>` : ''}<a class="btn ghost" href="#progress">See your weak spots</a><a class="btn ghost" href="#listen">Listen &amp; speak</a><a class="btn ghost" href="#tutor">Chat with the tutor</a></div>
   </div></section>`);
 }
 document.addEventListener('keydown', e => {
-  if (cur !== 'study' || !SES || !SES.cur || $('#dlg').open) return;
+  if (cur !== 'study' || !SES || !SES.cur || SES.mode === 'extra' || $('#dlg').open) return;
   const typing = /input|textarea/i.test(document.activeElement?.tagName);
   if (e.key === ' ' && !typing && !SES.rev && SES.mode !== 'produce') { e.preventDefault(); SES.reveal(); }
   else if (SES.rev && SES.mode !== 'intro' && /^[1-4]$/.test(e.key) && !typing) grade(+e.key);
@@ -618,48 +688,10 @@ V.lesson = id => {
   // practice
   const res = new Array(L.qs.length).fill(null);
   $('#quiz').innerHTML = L.qs.map((q, n) => `<div class="q" data-n="${n}"><div class="small mut">Question ${n + 1} of ${L.qs.length}</div><div class="qbody"></div><div class="fb"></div></div>`).join('');
-  const mark = (n, ok, extra = '') => {
-    if (res[n] !== null) return; res[n] = ok;
-    const q = L.qs[n], box = $(`.q[data-n="${n}"] .fb`);
-    const full = q.t === 'mc' ? q.full : q.t === 'order' ? q.tiles.join(' ') : '';
-    box.innerHTML = `<p class="${ok ? 'okt' : 'badt'}">${ok ? 'Correct!' : 'Not quite.'} ${extra}</p>${full ? `<div class="row"><span style="font-size:20px;font-weight:600">${esc(full)}</span>${q.jp ? spk(q.jp) : ''}</div>` : ''}${q.en ? `<div class="mut">${esc(q.en)}</div>` : ''}`;
-    refreshCaps();
-    if (ok && q.jp && S.set.auto) say(q.jp);
+  L.qs.forEach((q, n) => mountQ($(`.q[data-n="${n}"]`), q, ok => {
+    res[n] = ok; recordQ(qKey(L, q), ok); save();
     if (res.every(r => r !== null)) finishQuiz();
-  };
-  // The English the learner is aiming for, shown before they answer.
-  const goal = q => q.en ? `<div style="margin-bottom:4px"><span class="mut">Say in Japanese:</span> <b>“${esc(q.en)}”</b></div>` : '';
-  L.qs.forEach((q, n) => {
-    const body = $(`.q[data-n="${n}"] .qbody`);
-    if (q.t === 'mc') {
-      const order = shuffle(q.o.map((o, i) => i));
-      body.innerHTML = `${goal(q)}<div class="j" style="font-family:inherit;font-weight:600">${esc(q.q)}</div><div class="choices" style="margin:8px 0 0;max-width:none">${order.map(i => `<button style="font-size:18px" data-i="${i}">${esc(q.o[i])}</button>`).join('')}</div>`;
-      body.querySelectorAll('[data-i]').forEach(b => b.onclick = () => {
-        if (res[n] !== null) return;
-        const ok = +b.dataset.i === q.a; b.classList.add(ok ? 'right' : 'wrong'); body.querySelector(`[data-i="${q.a}"]`).classList.add('right'); mark(n, ok);
-      });
-    } else if (q.t === 'order') {
-      const pool = shuffle(q.tiles.map((t, i) => i)); const ans = [];
-      body.innerHTML = `${goal(q)}<div class="tiles" data-a></div><div class="tiles pool" data-p></div><button class="sec sm" data-c>Check</button>`;
-      const draw = () => {
-        body.querySelector('[data-a]').innerHTML = ans.map((i, k) => `<button data-k="${k}" style="font-family:inherit">${esc(q.tiles[i])}</button>`).join('');
-        body.querySelector('[data-p]').innerHTML = pool.filter(i => !ans.includes(i)).map(i => `<button data-i="${i}" style="font-family:inherit">${esc(q.tiles[i])}</button>`).join('');
-        body.querySelectorAll('[data-a] button').forEach(b => b.onclick = () => { if (res[n] === null) { ans.splice(+b.dataset.k, 1); draw(); } });
-        body.querySelectorAll('[data-p] button').forEach(b => b.onclick = () => { if (res[n] === null) { ans.push(+b.dataset.i); draw(); } });
-      };
-      draw();
-      body.querySelector('[data-c]').onclick = () => {
-        if (ans.length < q.tiles.length) return toast('Use all the tiles.');
-        mark(n, ans.map(i => q.tiles[i]).join(' ') === q.tiles.join(' '));
-      };
-    } else {
-      body.innerHTML = `<div class="j" style="font-family:inherit;font-weight:600">${esc(q.q)}</div><div class="row"><input data-in style="flex:1 1 220px;font-size:19px" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="type it in English letters" aria-label="Answer"><button class="sec" data-c>Check</button></div>`;
-      const inp = body.querySelector('[data-in]');
-      const go = () => { if (res[n] !== null || !inp.value.trim()) return; const v = inp.value; const ok = q.a.some(a => norm2(a) === norm2(v)) || norm2(q.show) === norm2(v); mark(n, ok, ok ? '' : `Answer: ${esc(q.show)}`); };
-      body.querySelector('[data-c]').onclick = go;
-      inp.onkeydown = e => { if (e.key === 'Enter') go(); };
-    }
-  });
+  }));
   function finishQuiz() {
     const ok = res.filter(Boolean).length, sc = pct(ok, res.length), prev = S.gram[id];
     S.gram[id] = { done: sc >= 60 || !!prev?.done, best: Math.max(sc, prev?.best || 0) };
@@ -671,40 +703,98 @@ V.lesson = id => {
   }
 };
 
+// Draws one practice question inside box (.qbody and .fb) and calls onDone(ok) once it is answered.
+function mountQ(box, q, onDone) {
+  const body = $('.qbody', box);
+  let over = false;
+  const mark = (ok, extra = '') => {
+    if (over) return; over = true;
+    const full = q.t === 'mc' ? q.full : q.t === 'order' ? q.tiles.join(' ') : '';
+    $('.fb', box).innerHTML = `<p class="${ok ? 'okt' : 'badt'}">${ok ? 'Correct!' : 'Not quite.'} ${extra}</p>${full ? `<div class="row"><span style="font-size:20px;font-weight:600">${esc(full)}</span>${q.jp ? spk(q.jp) : ''}</div>` : ''}${q.en ? `<div class="mut">${esc(q.en)}</div>` : ''}`;
+    refreshCaps();
+    if (ok && q.jp && S.set.auto) say(q.jp);
+    onDone(ok);
+  };
+  // The English the learner is aiming for, shown before they answer.
+  const goal = q.en ? `<div style="margin-bottom:4px"><span class="mut">Say in Japanese:</span> <b>“${esc(q.en)}”</b></div>` : '';
+  if (q.t === 'mc') {
+    const order = shuffle(q.o.map((o, i) => i));
+    body.innerHTML = `${goal}<div class="j" style="font-family:inherit;font-weight:600">${esc(q.q)}</div><div class="choices" style="margin:8px 0 0;max-width:none">${order.map(i => `<button style="font-size:18px" data-i="${i}">${esc(q.o[i])}</button>`).join('')}</div>`;
+    body.querySelectorAll('[data-i]').forEach(b => b.onclick = () => {
+      if (over) return;
+      const ok = +b.dataset.i === q.a; b.classList.add(ok ? 'right' : 'wrong'); body.querySelector(`[data-i="${q.a}"]`).classList.add('right'); mark(ok);
+    });
+  } else if (q.t === 'order') {
+    const pool = shuffle(q.tiles.map((t, i) => i)); const ans = [];
+    body.innerHTML = `${goal}<div class="tiles" data-a></div><div class="tiles pool" data-p></div><button class="sec sm" data-c>Check</button>`;
+    const draw = () => {
+      body.querySelector('[data-a]').innerHTML = ans.map((i, k) => `<button data-k="${k}" style="font-family:inherit">${esc(q.tiles[i])}</button>`).join('');
+      body.querySelector('[data-p]').innerHTML = pool.filter(i => !ans.includes(i)).map(i => `<button data-i="${i}" style="font-family:inherit">${esc(q.tiles[i])}</button>`).join('');
+      body.querySelectorAll('[data-a] button').forEach(b => b.onclick = () => { if (!over) { ans.splice(+b.dataset.k, 1); draw(); } });
+      body.querySelectorAll('[data-p] button').forEach(b => b.onclick = () => { if (!over) { ans.push(+b.dataset.i); draw(); } });
+    };
+    draw();
+    body.querySelector('[data-c]').onclick = () => {
+      if (ans.length < q.tiles.length) return toast('Use all the tiles.');
+      mark(ans.map(i => q.tiles[i]).join(' ') === q.tiles.join(' '));
+    };
+  } else {
+    body.innerHTML = `<div class="j" style="font-family:inherit;font-weight:600">${esc(q.q)}</div><div class="row"><input data-in style="flex:1 1 220px;font-size:19px" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="type it in English letters" aria-label="Answer"><button class="sec" data-c>Check</button></div>`;
+    const inp = body.querySelector('[data-in]');
+    const go = () => { if (over || !inp.value.trim()) return; const v = inp.value; const ok = q.a.some(a => norm2(a) === norm2(v)) || norm2(q.show) === norm2(v); mark(ok, ok ? '' : `Answer: ${esc(q.show)}`); };
+    body.querySelector('[data-c]').onclick = go;
+    inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); go(); } };
+  }
+}
+
 // ---------- LISTEN & SPEAK ----------
 const LSN = { mode: 'meaning' };
+let SENTS = null; const heardLately = [];
 function sentencePool() {
-  const out = [], doneIds = new Set(Object.keys(S.gram).filter(k => S.gram[k].done));
-  LESSONS.forEach(g => g.ex.forEach(e => out.push({ r: e[0], en: e[1], jp: e[2], k: e[3], w: doneIds.has(g.id) || g.lv === 5 ? 3 : 1 })));
-  STORIES.forEach(st => st.s.forEach(e => out.push({ r: e[0].replace(/^\w+: /, ''), en: e[1].replace(/^[A-Za-z]+: /, ''), jp: e[2], k: e[3], w: st.lv === 5 ? 2 : 1 })));
-  return out;
+  if (!SENTS) {
+    const all = IDS.map(id => ITEMS[id]), add = (e, lv) => SENTS.push({ r: e[0].replace(/^\w+: /, ''), en: e[1].replace(/^[A-Za-z]+: /, ''), jp: e[2], k: e[3], lv });
+    SENTS = []; LESSONS.forEach(g => g.ex.forEach(e => add(e, g.lv))); STORIES.forEach(st => st.s.forEach(e => add(e, st.lv)));
+    SENTS.forEach(p => { p.ws = A.wordsIn(p.r, all); });
+  }
+  return SENTS;
 }
-function pickSentence(pool) { let r = Math.random() * pool.reduce((a, b) => a + b.w, 0); for (const p of pool) { r -= p.w; if (r <= 0) return p; } return pool[0]; }
+// Favours sentences near the learner's listening level, built from words they know, and not heard recently.
+function pickSentence(pool) {
+  const w = pool.map(p => heardLately.includes(p) ? 0 : A.fit(A.difficulty(p.r, p.lv, p.ws.length ? learned(p.ws) / p.ws.length : null), S.ear));
+  const it = pool[+A.pickWeighted(w)];
+  heardLately.push(it); if (heardLately.length > 12) heardLately.shift();
+  return it;
+}
+function heardSentence(skill, ok) { practised(skill, ok); if (skill === 'listen') S.ear = A.nextAbility(S.ear, ok); save(); }
+const playRow = `<div class="row" style="justify-content:center"><button class="sec" id="p1">${SPK.replace('aria-hidden', 'width="20" height="20" aria-hidden')} Play</button><button class="ghost" id="p2">Slow</button></div>`;
+const bindPlayRow = it => { $('#p1').onclick = () => say(it.jp); $('#p2').onclick = () => say(it.jp, .65); };
+const sentenceAnswer = it => `<div class="answer"><div style="font-size:24px;font-weight:600;line-height:1.5">${esc(it.r)}</div><div class="mut">${esc(it.en)}</div></div>`;
+function mountMeaning(fl, it, pool, onDone) {
+  const opts = shuffle([it, ...shuffle(pool.filter(p => p.en !== it.en)).slice(0, 3)]);
+  fl.innerHTML = `<div class="kind">Listen and choose the meaning</div>${playRow}<div class="choices" style="grid-template-columns:1fr;max-width:none">${opts.map((o, i) => `<button data-i="${i}" style="font-size:17px;text-align:left">${esc(o.en)}</button>`).join('')}</div><div id="lb"></div>`;
+  bindPlayRow(it); say(it.jp);
+  fl.querySelectorAll('[data-i]').forEach(b => b.onclick = () => {
+    if ($('#lb').innerHTML) return;
+    const ok = opts[+b.dataset.i] === it; b.classList.add(ok ? 'right' : 'wrong'); fl.querySelector(`[data-i="${opts.indexOf(it)}"]`).classList.add('right');
+    $('#lb').innerHTML = sentenceAnswer(it); heardSentence('listen', ok); onDone(ok); refreshCaps();
+  });
+}
 V.listen = () => {
   const pool = sentencePool(), it = pickSentence(pool);
   view(`<section class="band"><div class="wrap stage">
     <h1>Listen &amp; speak</h1>
-    <p class="mut">Train your ear and your mouth with real sentences from the lessons and stories.</p>
+    <p class="mut">Train your ear and your mouth with real sentences from the lessons and stories, chosen to suit your level.</p>
     <div class="seg" id="lm" style="margin:12px 0 18px">${[['meaning', 'What does it mean?'], ['dictation', 'Write what you hear'], ['speak', 'Say it']].map(([k, l]) => `<button data-k="${k}" class="${LSN.mode === k ? 'on' : ''}">${l}</button>`).join('')}</div>
     <p class="badt" data-need="novoice">No Japanese voice is available here, so these drills can't play audio. Add a Japanese voice to your system, or open this page on claude.ai.</p>
     <div class="flash" id="lf"></div><div id="la"></div>
   </div></section>`);
   $('#lm').onclick = e => { const b = e.target.closest('button'); if (b) { LSN.mode = b.dataset.k; V.listen(); } };
   const fl = $('#lf'), act = $('#la');
-  const playBtns = `<div class="row" style="justify-content:center"><button class="sec" id="p1">${SPK.replace('aria-hidden', 'width="20" height="20" aria-hidden')} Play</button><button class="ghost" id="p2">Slow</button></div>`;
-  const bindPlay = () => { $('#p1').onclick = () => say(it.jp); $('#p2').onclick = () => say(it.jp, .65); };
+  const playBtns = playRow, bindPlay = () => bindPlayRow(it), answer = () => sentenceAnswer(it);
   const nextBtn = () => `<button class="pri" id="lnext" style="width:100%;margin-top:14px">Next sentence</button>`;
   const bindNext = () => { $('#lnext').onclick = () => V.listen(); };
-  const answer = () => `<div class="answer"><div style="font-size:24px;font-weight:600;line-height:1.5">${esc(it.r)}</div><div class="mut">${esc(it.en)}</div></div>`;
   if (LSN.mode === 'meaning') {
-    const opts = shuffle([it, ...shuffle(pool.filter(p => p.en !== it.en)).slice(0, 3)]);
-    fl.innerHTML = `<div class="kind">Listen and choose the meaning</div>${playBtns}<div class="choices" style="grid-template-columns:1fr;max-width:none">${opts.map((o, i) => `<button data-i="${i}" style="font-size:17px;text-align:left">${esc(o.en)}</button>`).join('')}</div><div id="lb"></div>`;
-    bindPlay(); say(it.jp);
-    fl.querySelectorAll('[data-i]').forEach(b => b.onclick = () => {
-      if ($('#lb').innerHTML) return;
-      const ok = opts[+b.dataset.i] === it; b.classList.add(ok ? 'right' : 'wrong'); fl.querySelector(`[data-i="${opts.indexOf(it)}"]`).classList.add('right');
-      $('#lb').innerHTML = answer(); act.innerHTML = nextBtn(); bindNext(); if (ok) addXP(3, 'listen'); refreshCaps();
-    });
+    mountMeaning(fl, it, pool, ok => { act.innerHTML = nextBtn(); bindNext(); if (ok) addXP(3, 'listen'); });
   } else if (LSN.mode === 'dictation') {
     fl.innerHTML = `<div class="kind">Type what you hear, in English letters</div>${playBtns}${typeBox('din', 'e.g. watashi wa gakusei desu')}<div id="lb"></div>`;
     bindPlay(); say(it.jp); const inp = $('#din'); setTimeout(() => inp.focus(), 30);
@@ -713,7 +803,7 @@ V.listen = () => {
       if ($('#lb').innerHTML || !inp.value.trim()) return;
       const s = Math.round(100 * Math.max(sim(norm2(inp.value), norm2(it.k)), sim(norm2(inp.value), norm2(it.r))));
       $('#lb').innerHTML = `<p class="${s >= 85 ? 'okt' : 'badt'}">${s}% match</p>${answer()}`;
-      act.innerHTML = nextBtn(); bindNext(); if (s >= 85) addXP(4, 'listen'); refreshCaps();
+      act.innerHTML = nextBtn(); bindNext(); heardSentence('listen', s >= 85); if (s >= 85) addXP(4, 'listen'); refreshCaps();
     };
     $('#dchk').onclick = go; inp.onkeydown = e => { if (e.key === 'Enter') go(); };
   } else {
@@ -726,7 +816,7 @@ V.listen = () => {
       if (!heard.trim()) return;
       const s = spokenScore(heard, it.jp, it.k);
       $('#sres').innerHTML = `<b class="${s >= 75 ? 'okt' : 'badt'}">${s}% match</b>. ${s >= 90 ? 'Excellent pronunciation!' : s >= 75 ? 'Good! Small differences.' : 'Listen again and try once more.'}`;
-      if (s >= 75 && !act.innerHTML) addXP(5, 'speak');
+      if (!act.innerHTML) { heardSentence('speak', s >= 75); if (s >= 75) addXP(5, 'speak'); }
       act.innerHTML = nextBtn(); bindNext();
     };
     $('#rec').onclick = () => { heard = ''; $('#heard').textContent = ''; $('#sres').textContent = ''; listen(ev => {
@@ -735,8 +825,8 @@ V.listen = () => {
       if (ev.final != null) { heard += ev.final; $('#heard').textContent = heardText(heard); }
       if (ev.state) { const b = $('#rec'); if (b) { b.classList.toggle('live', ev.state === 'listening'); b.lastChild.textContent = ev.state === 'listening' ? 'Listening… tap to stop' : 'Tap and speak again'; } }
     }, score); };
-    $('#selfok').onclick = () => { addXP(3, 'speak'); V.listen(); };
-    $('#selfno').onclick = () => V.listen();
+    $('#selfok').onclick = () => { heardSentence('speak', true); addXP(3, 'speak'); V.listen(); };
+    $('#selfno').onclick = () => { heardSentence('speak', false); V.listen(); };
   }
   refreshCaps();
 };
@@ -924,7 +1014,32 @@ async function tutorSend(text, spoken) {
 }
 
 // ---------- PROGRESS ----------
+function weakSpots() {
+  const here = skillsHere(), weak = A.weakest(S.sk, here);
+  const byL = {}; missedQs(false).forEach(k => { const l = QS[k].l.id; (byL[l] = byL[l] || []).push(k); });
+  const ls = Object.entries(byL).sort((a, b) => b[1].length - a[1].length).slice(0, 4);
+  const hard = Object.keys(S.srs).filter(id => ITEMS[id] && S.srs[id].l >= 2 && S.srs[id].i < 21).sort((a, b) => S.srs[b].l - S.srs[a].l).slice(0, 10);
+  return { here, weak, ls, hard };
+}
+function weakHTML(w) {
+  const row = (name, note, bar, act) => `<div style="margin-bottom:14px"><div class="row" style="justify-content:space-between;flex-wrap:nowrap"><span><b>${name}</b><br><span class="small mut">${note}</span></span>${act}</div>${bar}</div>`;
+  const skills = w.here.map(k => { const s = S.sk[k], ok = A.judged(S.sk, k), p = ok ? Math.round(s.p * 100) : 0;
+    return row(SKL[k], ok ? `${p}% right lately${k === w.weak ? ' · your weakest, so you get more of it' : ''}` : 'Not enough practice yet to judge',
+      `<div class="bar ai" style="margin-top:6px"><i style="width:${p}%"></i></div>`, `<button class="sm ghost" data-wk="${k}" style="flex:none" aria-label="Practise ${SKL[k].toLowerCase()}">Practise</button>`); }).join('');
+  const lessons = w.ls.map(([id, ks]) => row(`Lesson ${LESSON[id].n}: ${esc(shortTitle(LESSON[id].title))}`, `${ks.length} question${ks.length > 1 ? 's' : ''} to get right`, '', `<button class="sm ghost" data-wl="${id}" style="flex:none" aria-label="Practise lesson ${LESSON[id].n}">Practise</button>`)).join('');
+  return `<h2 style="margin-top:24px">Your weak spots</h2><div class="two">
+    <div><h3>Skills</h3>${skills}</div>
+    <div><h3>Lessons</h3>${lessons || '<p class="mut">No missed lesson questions waiting.</p>'}
+      <h3 style="margin-top:20px">Words that keep slipping</h3>${w.hard.length ? `<p>${w.hard.map(id => `<b>${esc(ITEMS[id].r)}</b> (${esc(ITEMS[id].m)})`).join(', ')}</p><button class="sm ghost" id="wh">Practise these words</button>` : '<p class="mut">None so far.</p>'}</div>
+  </div>`;
+}
+function bindWeak(w) {
+  $$('[data-wk]').forEach(b => b.onclick = () => startQueue(shuffle(Object.keys(S.srs).filter(id => ITEMS[id])).slice(0, 12), { cram: true, force: SKMODE[b.dataset.wk] }));
+  $$('[data-wl]').forEach(b => b.onclick = () => startQueue(w.ls.find(e => e[0] === b.dataset.wl)[1].map(k => 'q:' + k)));
+  const h = $('#wh'); if (h) h.onclick = () => startQueue(shuffle(w.hard), { cram: true });
+}
 V.progress = () => {
+  const ws = weakSpots();
   const m = model(), L = level(S.xp), base = lvXP(L), nextX = lvXP(L + 1);
   const start = dayDue(0), fc = new Array(7).fill(0);
   Object.entries(S.srs).forEach(([id, c]) => { if (!ITEMS[id]) return; const i = c.d <= Date.now() ? 0 : Math.floor((c.d - start) / DAY); if (i >= 0 && i < 7) fc[i]++; });
@@ -946,6 +1061,7 @@ V.progress = () => {
       <div><h2>Reviews coming up</h2><div class="fbars">${fc.map((n, i) => { const d = new Date(); d.setDate(d.getDate() + i); return `<div><span>${n}</span><i class="${i ? '' : 't'}" style="height:${(n / mx) * 100}%"></i><span class="mut">${dn[i] || wd[d.getDay()]}</span></div>`; }).join('')}</div></div>
       <div><h2>XP, last 14 days</h2><div class="fbars" style="grid-template-columns:repeat(14,minmax(0,1fr))">${last14.map(x => `<div><i class="${x.x >= S.set.goal ? 't' : ''}" style="height:${(x.x / mx14) * 100}%" title="${x.x} XP"></i><span class="mut" style="font-size:11px">${x.d.getDate()}</span></div>`).join('')}</div><p class="small mut">Red bars met your goal of ${S.set.goal} XP.</p></div>
     </div>
+    ${weakHTML(ws)}
     <h2 style="margin-top:24px">Activity</h2>${heat(26)}
     <div class="two" style="margin-top:24px">
       <div><h2>Words by topic</h2>${cats.map(c => `<div style="margin-bottom:8px"><div class="row small" style="justify-content:space-between"><span>${c.l}</span><span class="mut">${c.n} / ${c.t}</span></div><div class="bar ai"><i style="width:${pct(c.n, c.t)}%"></i></div></div>`).join('')}</div>
@@ -953,6 +1069,7 @@ V.progress = () => {
         <h2 style="margin-top:20px">Lessons</h2><p>${m.gDone} of ${LESSONS.length} lessons complete.</p><a class="btn pri" href="#lesson-${nextLesson().id}">Next lesson: ${esc(shortTitle(nextLesson().title))}</a></div>
     </div>
   </div></section>`);
+  bindWeak(ws);
 };
 
 // ---------- profiles & settings ----------
@@ -984,6 +1101,7 @@ function profileDlg() {
       <label class="field"><span>Speech speed: <b id="rateV">${s.rate}</b></span><input type="range" id="sRate" min="0.6" max="1.3" step="0.05" value="${s.rate}" style="padding:0"></label>
     </div>
     <label class="ck"><input type="checkbox" id="sAuto" ${s.auto ? 'checked' : ''}> Play audio automatically</label>
+    <label class="ck"><input type="checkbox" id="sAdapt" ${s.adapt ? 'checked' : ''}> Adjust new words per day to how I'm doing</label>
     <h2 style="margin-top:20px">Backup</h2>
     <p class="small mut">Copy your progress to keep it safe or move it to another browser.</p>
     <div class="row"><button class="ghost" id="bCopy">Copy my progress</button><button class="ghost" id="bShow">Import progress…</button></div>
@@ -1007,10 +1125,10 @@ function profileDlg() {
     });
     q('#addp').onclick = () => { const n = q('#np').value.trim(); if (!n) return; const id = newProfile(n); pushProfile(id); profileDlg(); toast('Added ' + n); };
     const upd = () => {
-      s.newPerDay = Math.max(0, Math.min(50, +q('#sNew').value || 0)); s.goal = +q('#sGoal').value; s.voice = q('#sVoice').value; s.rate = +q('#sRate').value; s.auto = q('#sAuto').checked;
+      s.newPerDay = Math.max(0, Math.min(50, +q('#sNew').value || 0)); s.goal = +q('#sGoal').value; s.voice = q('#sVoice').value; s.rate = +q('#sRate').value; s.auto = q('#sAuto').checked; s.adapt = q('#sAdapt').checked;
       q('#rateV').textContent = s.rate; save();
     };
-    ['#sNew', '#sGoal', '#sVoice', '#sRate', '#sAuto'].forEach(id => q(id).addEventListener('change', upd));
+    ['#sNew', '#sGoal', '#sVoice', '#sRate', '#sAuto', '#sAdapt'].forEach(id => q(id).addEventListener('change', upd));
     q('#sRate').addEventListener('input', () => { q('#rateV').textContent = q('#sRate').value; });
     q('#bCopy').onclick = () => navigator.clipboard.writeText(JSON.stringify(S)).then(() => toast('Progress copied. Paste it somewhere safe.'), () => toast('Copy was blocked by the browser.'));
     q('#bShow').onclick = () => q('#imp').classList.toggle('hidden');
@@ -1023,7 +1141,7 @@ function profileDlg() {
       q('#cy').onclick = fn; q('#cn').onclick = () => { q('#confirm').innerHTML = ''; };
     };
     q('#reset').onclick = () => confirmBox(`Erase all reviews, XP and streak for ${esc(S.name)}? This can't be undone unless you copied a backup.`, 'Erase progress', () => {
-      const name = S.name, set = S.set; S = blank(name); S.set = set; save(); SES = null; hdr(); closeDlg(); route(); toast('Progress reset.');
+      const name = S.name, set = S.set; S = fix(blank(name)); S.set = set; save(); SES = null; hdr(); closeDlg(); route(); toast('Progress reset.');
     });
     const dp = q('#delp');
     if (dp) dp.onclick = () => confirmBox(`Delete the profile "${esc(S.name)}" and all its progress? This can't be undone.`, 'Delete profile', () => {
