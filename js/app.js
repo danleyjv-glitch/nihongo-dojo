@@ -627,18 +627,20 @@ V.lesson = id => {
     if (ok && q.jp && S.set.auto) say(q.jp);
     if (res.every(r => r !== null)) finishQuiz();
   };
+  // The English the learner is aiming for, shown before they answer.
+  const goal = q => q.en ? `<div style="margin-bottom:4px"><span class="mut">Say in Japanese:</span> <b>“${esc(q.en)}”</b></div>` : '';
   L.qs.forEach((q, n) => {
     const body = $(`.q[data-n="${n}"] .qbody`);
     if (q.t === 'mc') {
       const order = shuffle(q.o.map((o, i) => i));
-      body.innerHTML = `<div class="j" style="font-family:inherit;font-weight:600">${esc(q.q)}</div><div class="choices" style="margin:8px 0 0;max-width:none">${order.map(i => `<button style="font-size:18px" data-i="${i}">${esc(q.o[i])}</button>`).join('')}</div>`;
+      body.innerHTML = `${goal(q)}<div class="j" style="font-family:inherit;font-weight:600">${esc(q.q)}</div><div class="choices" style="margin:8px 0 0;max-width:none">${order.map(i => `<button style="font-size:18px" data-i="${i}">${esc(q.o[i])}</button>`).join('')}</div>`;
       body.querySelectorAll('[data-i]').forEach(b => b.onclick = () => {
         if (res[n] !== null) return;
         const ok = +b.dataset.i === q.a; b.classList.add(ok ? 'right' : 'wrong'); body.querySelector(`[data-i="${q.a}"]`).classList.add('right'); mark(n, ok);
       });
     } else if (q.t === 'order') {
       const pool = shuffle(q.tiles.map((t, i) => i)); const ans = [];
-      body.innerHTML = `<div class="mut">Build: “${esc(q.en)}”</div><div class="tiles" data-a></div><div class="tiles pool" data-p></div><button class="sec sm" data-c>Check</button>`;
+      body.innerHTML = `${goal(q)}<div class="tiles" data-a></div><div class="tiles pool" data-p></div><button class="sec sm" data-c>Check</button>`;
       const draw = () => {
         body.querySelector('[data-a]').innerHTML = ans.map((i, k) => `<button data-k="${k}" style="font-family:inherit">${esc(q.tiles[i])}</button>`).join('');
         body.querySelector('[data-p]').innerHTML = pool.filter(i => !ans.includes(i)).map(i => `<button data-i="${i}" style="font-family:inherit">${esc(q.tiles[i])}</button>`).join('');
