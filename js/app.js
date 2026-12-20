@@ -119,7 +119,8 @@ function newProfile(name) {
 
 // ---------- cloud sync (per signed-in person, one document per profile) ----------
 let db = null, uid = null, cloudOK = false, cloudTimer = 0, chain = Promise.resolve();
-const col = () => 'data/romaji/' + uid;
+let cloudWhere = 'your Claude account', colBase = () => 'data/romaji/' + uid;
+const col = () => colBase();
 const setSync = t => { $('#syncState').textContent = t; };
 function queueCloud() { if (!cloudOK) return; clearTimeout(cloudTimer); cloudTimer = setTimeout(() => pushProfile(pid), 2500); }
 function pushProfile(id) {
@@ -127,16 +128,22 @@ function pushProfile(id) {
   const s = id === pid ? S : LS.get('rj.p.' + id); if (!s) return;
   const data = { name: s.name, s: JSON.stringify(s), t: s.t || Date.now() };
   chain = chain.then(() => db.doc(col() + '/' + id).set(data))
-    .then(() => setSync('Synced to your Claude account.'), () => setSync('Cloud sync failed; progress is saved in this browser.'));
+    .then(() => setSync('Synced to ' + cloudWhere + '.'), () => setSync('Cloud sync failed; progress is saved in this browser.'));
 }
 async function initCloud(attempt = 0) {
   try {
     const [d, u] = await Promise.all([claude.use('db'), claude.use('user')]);
     if (!d || !u) return;
-    uid = await u.id(); if (!uid) return;
-    db = d;
+    const id = await u.id(); if (!id) return;
+    await syncWith(d, id, attempt);
+  } catch { /* stay local */ }
+}
+// Merge this browser's profiles with the cloud copy: the newer copy of each profile wins.
+async function syncWith(d, id, attempt = 0, retry = () => initCloud(attempt + 1)) {
+  try {
+    uid = id; db = d;
     const snap = await db.collection(col()).get();
-    if (snap.metadata && snap.metadata.fromCache) { if (attempt < 2) setTimeout(() => initCloud(attempt + 1), 5000); return; }
+    if (snap.metadata && snap.metadata.fromCache) { if (attempt < 2) setTimeout(retry, 5000); return; }
     const cloudT = {}; let reloadActive = false;
     for (const doc of snap.docs) {
       const id = doc.id ?? doc.ref?.id; const c = doc.data();
@@ -153,8 +160,41 @@ async function initCloud(attempt = 0) {
     for (const p of profiles) { const l = LS.get('rj.p.' + p.id); if (l && (!(p.id in cloudT) || (l.t || 0) > cloudT[p.id])) pushProfile(p.id); }
     if (!S && profiles.length) { loadProfile(profiles[0].id); if ($('#dlg').open) $('#dlg').close(); route(); }
     else if (reloadActive) { loadProfile(pid); route(); }
-    setSync('Synced to your Claude account.');
-  } catch { /* stay local */ }
+    setSync('Synced to ' + cloudWhere + '.');
+  } catch { setSync('Cloud sync failed; progress is saved in this browser.'); }
+}
+
+// ---------- Google sign-in (Firebase), for the public website ----------
+const FB_CFG = { apiKey: 'AIzaSyCFcp3TlqcyiUXWY0KCwDSKJUI8NcYNKRQ', authDomain: 'nihongo-dojo-1.firebaseapp.com', projectId: 'nihongo-dojo-1', storageBucket: 'nihongo-dojo-1.firebasestorage.app', messagingSenderId: '205920348028', appId: '1:205920348028:web:5b2be04ba66a022d4e66f9' };
+let fbAuth = null, fbUser = null;
+function initFirebase() {
+  if (!window.firebase || fbAuth) return;
+  try {
+    firebase.initializeApp(FB_CFG); fbAuth = firebase.auth();
+    fbAuth.onAuthStateChanged(u => {
+      fbUser = u;
+      if (u) { cloudWhere = 'your Google account'; colBase = () => 'users/' + uid + '/profiles'; syncWith(firebase.firestore(), u.uid, 0, () => syncWith(firebase.firestore(), u.uid, 1)); }
+      else { cloudOK = false; uid = null; setSync(''); }
+      acctUI();
+    });
+  } catch { fbAuth = null; }
+}
+function signIn() {
+  if (!fbAuth) { toast('Sign-in isn\'t available right now.'); return; }
+  const prov = new firebase.auth.GoogleAuthProvider(); prov.setCustomParameters({ prompt: 'select_account' });
+  fbAuth.signInWithPopup(prov).catch(e => {
+    if (/popup-blocked/.test(e?.code || '')) toast('Your browser blocked the sign-in window. Allow pop-ups for this site and try again.');
+    else if (!/popup-closed|cancelled-popup/.test(e?.code || '')) toast('Sign-in didn\'t work. Please try again.');
+  });
+}
+function signOut() { if (fbAuth) fbAuth.signOut().then(() => toast('Signed out. Your progress stays saved in your Google account.')); }
+const acctHTML = () => !fbAuth ? '' : fbUser
+  ? `<div class="row" style="justify-content:space-between"><span class="small">Signed in as <b>${esc(fbUser.email || fbUser.displayName || 'you')}</b>. Progress is saved to your Google account.</span><button class="sm ghost" data-signout>Sign out</button></div>`
+  : `<div class="row" style="justify-content:space-between"><span class="small mut">Sign in to save your progress and use it on other devices.</span><button class="sm sec" data-signin>Sign in with Google</button></div>`;
+function acctUI() {
+  $$('[data-acct]').forEach(el => { el.innerHTML = acctHTML(); });
+  $$('[data-signin]').forEach(b => b.onclick = signIn);
+  $$('[data-signout]').forEach(b => b.onclick = signOut);
 }
 
 // ---------- platform capabilities: voice, Claude, speech recognition ----------
@@ -1123,7 +1163,9 @@ function onboard() {
     <h2 style="margin-top:12px">Welcome to the dojo</h2>
     <p class="mut">Learn to speak and understand Japanese, all in English letters. Each learner gets their own profile with separate reviews, streak and progress. You can add more people later from the profile menu.</p>
     <form id="ob"><div class="field" style="text-align:left"><span>Your name</span><input id="obn" required maxlength="30" autocomplete="given-name"></div>
-    <button class="pri" style="width:100%">Start learning</button></form></div>`, root => {
+    <button class="pri" style="width:100%">Start learning</button></form>
+    <div data-acct style="margin-top:16px"></div></div>`, root => {
+    acctUI();
     setTimeout(() => $('#obn', root).focus(), 50);
     $('#ob', root).onsubmit = e => { e.preventDefault(); const n = $('#obn', root).value.trim(); if (!n) return; loadProfile(newProfile(n)); save(); closeDlg(); route(); };
   });
@@ -1132,6 +1174,7 @@ function profileDlg() {
   const s = S.set;
   const voiceNote = jaVoice ? `Device voice: ${esc(jaVoice.name)}` : 'No Japanese device voice found';
   openDlg(`<div class="in">
+    <div data-acct style="margin-bottom:14px"></div>
     <h2>Learners</h2>
     <div class="profile-list">${profiles.map(p => `<div class="p ${p.id === pid ? 'on' : ''}"><span>${esc(p.name)}${p.id === pid ? ' <span class="small mut">(active)</span>' : ''}</span>
       ${p.id === pid ? '<span></span>' : `<button class="sm" data-sw="${p.id}">Switch</button>`}<button class="sm ghost" data-rn="${p.id}">Rename</button></div>`).join('')}</div>
@@ -1154,6 +1197,7 @@ function profileDlg() {
     <div id="confirm"></div>
   </div><div class="foot"><button class="pri" id="done">Done</button></div>`, root => {
     const q = s => $(s, root);
+    acctUI();
     q('#done').onclick = closeDlg;
     root.querySelectorAll('[data-sw]').forEach(b => b.onclick = () => { save(); loadProfile(b.dataset.sw); SES = null; resetChat(); closeDlg(); route(); toast('Switched to ' + S.name); });
     root.querySelectorAll('[data-rn]').forEach(b => b.onclick = () => {
@@ -1201,4 +1245,5 @@ if (pid && profiles.find(p => p.id === pid)) loadProfile(pid);
 else if (profiles.length) loadProfile(profiles[0].id);
 if (S) route(); else { view('<div class="wrap band"><h1>Nihongo dojo</h1><p class="mut">Set up your profile to begin.</p></div>'); onboard(); }
 setInterval(hdr, 60000);
+if (!(window.claude && claude.use)) initFirebase();
 }
