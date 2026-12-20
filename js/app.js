@@ -128,7 +128,7 @@ function pushProfile(id) {
   const s = id === pid ? S : LS.get('rj.p.' + id); if (!s) return;
   const data = { name: s.name, s: JSON.stringify(s), t: s.t || Date.now() };
   chain = chain.then(() => db.doc(col() + '/' + id).set(data))
-    .then(() => setSync('Synced to ' + cloudWhere + '.'), () => setSync('Cloud sync failed; progress is saved in this browser.'));
+    .then(() => { setSync('Synced to ' + cloudWhere + '.'); if (id === pid && typeof pushSummary === 'function') pushSummary(); }, () => setSync('Cloud sync failed; progress is saved in this browser.'));
 }
 async function initCloud(attempt = 0) {
   try {
@@ -164,38 +164,209 @@ async function syncWith(d, id, attempt = 0, retry = () => initCloud(attempt + 1)
   } catch { setSync('Cloud sync failed; progress is saved in this browser.'); }
 }
 
-// ---------- Google sign-in (Firebase), for the public website ----------
+// ---------- accounts (Firebase): Google, email + password, guest; unique usernames; admin ----------
 const FB_CFG = { apiKey: 'AIzaSyCFcp3TlqcyiUXWY0KCwDSKJUI8NcYNKRQ', authDomain: 'nihongo-dojo-1.firebaseapp.com', projectId: 'nihongo-dojo-1', storageBucket: 'nihongo-dojo-1.firebasestorage.app', messagingSenderId: '205920348028', appId: '1:205920348028:web:5b2be04ba66a022d4e66f9' };
-let fbAuth = null, fbUser = null;
+const ADMIN_EMAIL = 'danleyjv@gmail.com';
+const RESERVED = ['admin', 'administrator', 'moderator', 'support', 'nihongo', 'nihongodojo', 'dojo', 'guest', 'system', 'root'];
+let fbAuth = null, fbUser = null, acct = null, fs = null;
+const isGuest = () => !!LS.get('rj.guest');
+const usesPassword = u => !!u && u.providerData.some(p => p.providerId === 'password');
+const isAdmin = () => !!fbUser && fbUser.emailVerified && (fbUser.email || '').toLowerCase() === ADMIN_EMAIL;
+const unameOK = n => /^[A-Za-z0-9_-]{3,20}$/.test(n);
+const AUTH_MSG = {
+  'auth/email-already-in-use': 'There is already an account with that email. Sign in instead.',
+  'auth/invalid-email': 'That email address doesn\'t look right.',
+  'auth/weak-password': 'Use a password of at least 6 characters.',
+  'auth/invalid-credential': 'Wrong email or password.', 'auth/wrong-password': 'Wrong email or password.', 'auth/user-not-found': 'Wrong email or password.',
+  'auth/too-many-requests': 'Too many tries. Wait a few minutes and try again.',
+  'auth/network-request-failed': 'No connection. Check your internet and try again.',
+  'auth/popup-blocked': 'Your browser blocked the sign-in window. Allow pop-ups for this site and try again.',
+};
+const authMsg = e => AUTH_MSG[e?.code] || 'Something went wrong. Please try again.';
+
 function initFirebase() {
   if (!window.firebase || fbAuth) return;
-  try {
-    firebase.initializeApp(FB_CFG); fbAuth = firebase.auth();
-    fbAuth.onAuthStateChanged(u => {
-      fbUser = u;
-      if (u) { cloudWhere = 'your Google account'; colBase = () => 'users/' + uid + '/profiles'; syncWith(firebase.firestore(), u.uid, 0, () => syncWith(firebase.firestore(), u.uid, 1)); }
-      else { cloudOK = false; uid = null; setSync(''); }
-      acctUI();
-    });
-  } catch { fbAuth = null; }
-}
-function signIn() {
-  if (!fbAuth) { toast('Sign-in isn\'t available right now.'); return; }
-  const prov = new firebase.auth.GoogleAuthProvider(); prov.setCustomParameters({ prompt: 'select_account' });
-  fbAuth.signInWithPopup(prov).catch(e => {
-    if (/popup-blocked/.test(e?.code || '')) toast('Your browser blocked the sign-in window. Allow pop-ups for this site and try again.');
-    else if (!/popup-closed|cancelled-popup/.test(e?.code || '')) toast('Sign-in didn\'t work. Please try again.');
+  try { firebase.initializeApp(FB_CFG); fbAuth = firebase.auth(); fs = firebase.firestore(); }
+  catch { fbAuth = null; return; }
+  fbAuth.onAuthStateChanged(u => {
+    fbUser = u; acct = null; navAdmin();
+    if (u) afterAuth(u);
+    else {
+      cloudOK = false; uid = null; setSync('');
+      if (S) { if (!isGuest()) LS.set('rj.guest', 1); } // used the app before accounts existed: keep going as a guest
+      else loginDlg();
+    }
+    acctUI();
   });
 }
-function signOut() { if (fbAuth) fbAuth.signOut().then(() => toast('Signed out. Your progress stays saved in your Google account.')); }
-const acctHTML = () => !fbAuth ? '' : fbUser
-  ? `<div class="row" style="justify-content:space-between"><span class="small">Signed in as <b>${esc(fbUser.email || fbUser.displayName || 'you')}</b>. Progress is saved to your Google account.</span><button class="sm ghost" data-signout>Sign out</button></div>`
-  : `<div class="row" style="justify-content:space-between"><span class="small mut">Sign in to save your progress and use it on other devices.</span><button class="sm sec" data-signin>Sign in with Google</button></div>`;
+
+// Signed in: verified email first, then the account record and a username, then sync.
+async function afterAuth(u) {
+  if (usesPassword(u) && !u.emailVerified) return verifyDlg(u);
+  const ref = fs.doc('users/' + u.uid);
+  try {
+    const snap = await ref.get();
+    acct = snap.exists ? snap.data() : {};
+    const base = { email: u.email || '', provider: u.providerData[0]?.providerId || 'password', last: firebase.firestore.FieldValue.serverTimestamp() };
+    await ref.set(snap.exists ? base : { ...base, created: firebase.firestore.FieldValue.serverTimestamp() }, { merge: true });
+  } catch { setSync('Couldn\'t reach your account. Progress is saved in this browser.'); return; }
+  if (!acct.username) return usernameDlg(u);
+  startSync(u);
+}
+async function startSync(u) {
+  cloudWhere = 'your account'; colBase = () => 'users/' + uid + '/profiles';
+  await syncWith(fs, u.uid, 0, () => startSync(u));
+  if (!S) { loadProfile(newProfile(acct.username)); save(); }
+  LS.del('rj.guest');
+  if ($('#dlg').open && $('#dlgBody [data-gate]')) closeDlg();
+  navAdmin(); acctUI(); hdr(); route();
+}
+
+function gateDlg(html, bind, skip = false) { openDlg(`<div class="in" data-gate${skip ? ' data-skip' : ''}>${html}</div>`, bind); }
+function loginDlg(mode = '') {
+  const back = `<button class="ghost sm" data-back style="margin-top:10px">Back</button>`;
+  if (mode === 'signup' || mode === 'signin') {
+    const up = mode === 'signup';
+    return gateDlg(`<h2>${up ? 'Create an account' : 'Sign in with email'}</h2>
+      <form id="ef"><label class="field"><span>Email</span><input id="em" type="email" required autocomplete="email"></label>
+      <label class="field"><span>Password${up ? ' (at least 6 characters)' : ''}</span><input id="pw" type="password" required minlength="6" autocomplete="${up ? 'new-password' : 'current-password'}"></label>
+      <p class="small badt hidden" id="eerr"></p>
+      <button class="pri" style="width:100%">${up ? 'Create account' : 'Sign in'}</button></form>
+      <div class="row" style="justify-content:space-between;margin-top:8px">${up ? '<button class="ghost sm" data-to="signin">I already have an account</button>' : '<button class="ghost sm" data-to="signup">Create an account</button><button class="ghost sm" id="forgot">Forgot password?</button>'}</div>${back}`, root => {
+      const err = t => { const el = $('#eerr', root); el.textContent = t; el.classList.toggle('hidden', !t); };
+      setTimeout(() => $('#em', root).focus(), 50);
+      $('[data-back]', root).onclick = () => loginDlg();
+      root.querySelectorAll('[data-to]').forEach(b => b.onclick = () => loginDlg(b.dataset.to));
+      $('#ef', root).onsubmit = async e => {
+        e.preventDefault(); err('');
+        const em = $('#em', root).value.trim(), pw = $('#pw', root).value, btn = $('#ef button', root);
+        btn.disabled = true;
+        try {
+          if (up) { const c = await fbAuth.createUserWithEmailAndPassword(em, pw); await c.user.sendEmailVerification(); verifyDlg(c.user); }
+          else await fbAuth.signInWithEmailAndPassword(em, pw);
+        } catch (x) { err(authMsg(x)); btn.disabled = false; }
+      };
+      const f = $('#forgot', root);
+      if (f) f.onclick = async () => {
+        const em = $('#em', root).value.trim(); if (!em) { err('Type your email above first.'); return; }
+        try { await fbAuth.sendPasswordResetEmail(em); err(''); toast('If that email has an account, a reset link is on its way.'); }
+        catch (x) { err(authMsg(x)); }
+      };
+    });
+  }
+  gateDlg(`<div style="text-align:center">
+      <div class="jp" style="font-size:56px;color:var(--shu);line-height:1">youkoso!</div>
+      <p class="mut" style="margin:4px 0 0">(welcome)</p>
+      <h2 style="margin-top:12px">Welcome to the dojo</h2>
+      <p class="mut">Learn to speak and understand Japanese, all in English letters. Sign in to keep your progress on every device.</p></div>
+    <div style="display:grid;gap:10px;margin-top:14px">
+      <button class="pri" id="lg">Sign in with Google</button>
+      <button class="sec" data-to="signup">Create an account</button>
+      <button class="ghost" data-to="signin">Sign in with email</button>
+      ${S ? '' : '<button class="ghost" id="guest">Continue as guest</button>'}</div>
+    <p class="small mut" style="margin-top:10px">${S ? 'Your progress on this device comes with you when you sign in.' : 'As a guest, progress stays in this browser only. You can create an account later and keep it.'}</p>`, root => {
+    $('#lg', root).onclick = signInGoogle;
+    root.querySelectorAll('[data-to]').forEach(b => b.onclick = () => loginDlg(b.dataset.to));
+    const g = $('#guest', root); if (g) g.onclick = () => { LS.set('rj.guest', 1); onboard(); };
+  }, !!S);
+}
+function signInGoogle() {
+  if (!fbAuth) { toast('Sign-in isn\'t available right now.'); return; }
+  const prov = new firebase.auth.GoogleAuthProvider(); prov.setCustomParameters({ prompt: 'select_account' });
+  fbAuth.signInWithPopup(prov).catch(e => { if (!/popup-closed|cancelled-popup/.test(e?.code || '')) toast(authMsg(e)); });
+}
+function verifyDlg(u) {
+  gateDlg(`<h2>Check your email</h2>
+    <p>We sent a link to <b>${esc(u.email)}</b>. Open it to verify your account, then come back here.</p>
+    <p class="small mut">Can't find it? Look in your spam folder.</p>
+    <p class="small badt hidden" id="verr"></p>
+    <div style="display:grid;gap:10px;margin-top:12px">
+      <button class="pri" id="vdone">I've verified my email</button>
+      <button class="sec" id="vagain">Send the email again</button>
+      <button class="ghost" id="vout">Use a different account</button></div>`, root => {
+    const err = t => { const el = $('#verr', root); el.textContent = t; el.classList.toggle('hidden', !t); };
+    $('#vdone', root).onclick = async () => {
+      try { await u.reload(); if (!fbAuth.currentUser.emailVerified) { err('Not verified yet. Open the link in the email first.'); return; }
+        await fbAuth.currentUser.getIdToken(true); fbUser = fbAuth.currentUser; afterAuth(fbUser);
+      } catch (x) { err(authMsg(x)); }
+    };
+    $('#vagain', root).onclick = () => u.sendEmailVerification().then(() => toast('Sent. Check your inbox.'), x => err(authMsg(x)));
+    $('#vout', root).onclick = () => fbAuth.signOut();
+  });
+}
+function usernameDlg(u) {
+  gateDlg(`<h2>Pick a username</h2>
+    <p class="mut">This is the name other learners see. 3 to 20 letters, numbers, - or _.</p>
+    <form id="uf"><label class="field"><span>Username</span><input id="un" required maxlength="20" autocomplete="username" autocapitalize="off" spellcheck="false"></label>
+    <p class="small" id="ust" style="min-height:1.4em"></p>
+    <button class="pri" style="width:100%" id="ugo">Save username</button></form>
+    <button class="ghost sm" id="uout" style="margin-top:10px">Sign out</button>`, root => {
+    const inp = $('#un', root), st = $('#ust', root);
+    const say = (t, ok) => { st.textContent = t; st.className = 'small ' + (ok ? 'okt' : ok === false ? 'badt' : 'mut'); };
+    const suggest = (u.displayName || (u.email || '').split('@')[0]).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 20);
+    inp.value = suggest.length >= 3 ? suggest : '';
+    let t = 0, seq = 0;
+    const check = async (final = false) => {
+      const n = inp.value.trim(), my = ++seq;
+      if (!n) { say(''); return false; }
+      if (!unameOK(n)) { say('Use 3 to 20 letters, numbers, - or _ (no spaces).', false); return false; }
+      if (RESERVED.includes(n.toLowerCase()) && !isAdmin()) { say('That name is reserved. Try another.', false); return false; }
+      say('Checking…');
+      try { const d = await fs.doc('usernames/' + n.toLowerCase()).get(); if (my !== seq && !final) return false;
+        if (d.exists && d.data().uid !== u.uid) { say('Taken. Try another.', false); return false; }
+        say('Available!', true); return true;
+      } catch { say('Couldn\'t check right now.', false); return false; }
+    };
+    inp.addEventListener('input', () => { clearTimeout(t); t = setTimeout(check, 350); });
+    if (inp.value) check();
+    setTimeout(() => inp.focus(), 50);
+    $('#uout', root).onclick = () => fbAuth.signOut();
+    $('#uf', root).onsubmit = async e => {
+      e.preventDefault(); clearTimeout(t);
+      const btn = $('#ugo', root); btn.disabled = true;
+      if (!(await check(true))) { btn.disabled = false; return; }
+      const n = inp.value.trim(), key = n.toLowerCase();
+      try {
+        await fs.runTransaction(async tx => {
+          const r = fs.doc('usernames/' + key), d = await tx.get(r);
+          if (d.exists && d.data().uid !== u.uid) throw { code: 'taken' };
+          if (!d.exists) tx.set(r, { uid: u.uid, name: n });
+          tx.set(fs.doc('users/' + u.uid), { username: n, uname: key }, { merge: true });
+        });
+        acct = { ...(acct || {}), username: n, uname: key };
+        if (S && profiles.length === 1 && isGuest()) { S.name = n; profiles[0].name = n; LS.set('rj.profiles', profiles); save(); }
+        startSync(u);
+      } catch (x) { btn.disabled = false; say(x?.code === 'taken' ? 'Someone just took that name. Try another.' : 'Couldn\'t save it. Please try again.', false); }
+    };
+  });
+}
+async function signOut() {
+  if (!fbAuth) return;
+  await chain.catch(() => { });
+  // The account keeps this progress; clear this device's copy so the next person starts fresh.
+  if (cloudOK) { profiles.forEach(p => LS.del('rj.p.' + p.id)); profiles = []; LS.del('rj.profiles'); LS.del('rj.active'); S = null; pid = null; }
+  await fbAuth.signOut();
+  view('<div class="wrap band"><h1>Nihongo dojo</h1><p class="mut">Signed out.</p></div>');
+  toast('Signed out. Your progress is saved in your account.');
+}
+const acctHTML = () => !fbAuth ? '' : fbUser && !acct?.username
+  ? `<div class="row" style="justify-content:space-between"><span class="small">Signed in as <b>${esc(fbUser.email || '')}</b>. Pick a username to finish setting up.</span><button class="sm pri" data-finish>Pick a username</button></div>`
+  : fbUser && acct?.username
+  ? `<div class="row" style="justify-content:space-between"><span class="small">Signed in as <b>${esc(acct.username)}</b> <span class="mut">(${esc(fbUser.email || '')})</span>${isAdmin() ? ' · <a href="#admin">Admin</a>' : ''}</span><button class="sm ghost" data-signout>Sign out</button></div>`
+  : `<div class="row" style="justify-content:space-between"><span class="small mut">Guest: progress stays in this browser only.</span><button class="sm sec" data-signin>Sign in or create an account</button></div>`;
 function acctUI() {
   $$('[data-acct]').forEach(el => { el.innerHTML = acctHTML(); });
-  $$('[data-signin]').forEach(b => b.onclick = signIn);
-  $$('[data-signout]').forEach(b => b.onclick = signOut);
+  $$('[data-signin]').forEach(b => b.onclick = () => loginDlg());
+  $$('[data-finish]').forEach(b => b.onclick = () => afterAuth(fbUser));
+  $$('[data-signout]').forEach(b => b.onclick = () => { closeDlg(); signOut(); });
 }
+function navAdmin() { const a = $('#navAdmin'); if (a) a.classList.toggle('hidden', !isAdmin()); }
+// A small summary on the account record, for the admin page.
+function pushSummary() {
+  if (!cloudOK || !fs || !fbUser || !S) return;
+  fs.doc('users/' + fbUser.uid).set({ last: firebase.firestore.FieldValue.serverTimestamp(), xp: S.xp || 0, words: Object.keys(S.srs || {}).length, lessons: Object.values(S.gram || {}).filter(g => g.done).length }, { merge: true }).catch(() => { });
+}
+
 
 // ---------- platform capabilities: voice, Claude, speech recognition ----------
 let tts = null, dict = null, sample = null, jaVoice = null;
@@ -393,14 +564,16 @@ const newQueue = n => [...IDS].filter(id => !S.srs[id]).sort((a, b) => (ITEMS[b]
 let toastT;
 function toast(t) { const el = $('#toast'); el.textContent = t; el.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('show'), 2800); }
 function openDlg(html, bind) { $('#dlgBody').innerHTML = html; const d = $('#dlg'); if (!d.open) d.showModal(); bind && bind($('#dlgBody')); refreshCaps(); }
-const closeDlg = () => $('#dlg').close();
-$('#dlg').addEventListener('click', e => { if (e.target === $('#dlg') && S) closeDlg(); });
-$('#dlg').addEventListener('close', stopSay);
-$('#dlg').addEventListener('cancel', e => { if (!S) e.preventDefault(); });
+const closeDlg = () => { $('#dlgBody').innerHTML = ''; $('#dlg').close(); }; // emptied first, so a sign-in step closed by the app isn't reopened
+const gateOpen = () => !!$('#dlgBody [data-gate]') && !$('#dlgBody [data-gate]').hasAttribute('data-skip');
+$('#dlg').addEventListener('click', e => { if (e.target === $('#dlg') && S && !gateOpen()) closeDlg(); });
+$('#dlg').addEventListener('close', () => { stopSay(); if (gateOpen()) $('#dlg').showModal(); }); // sign-in steps can't be skipped
+$('#dlg').addEventListener('cancel', e => { if (!S || gateOpen()) e.preventDefault(); });
 function hdr() {
   if (!S) return;
   $('#hStreak span').textContent = streak();
-  $('#hProfile').textContent = S.name + ' · Lv ' + level(S.xp);
+  const who = typeof acct !== 'undefined' && fbUser && acct?.username && profiles.length === 1 ? acct.username : S.name;
+  $('#hProfile').textContent = who + ' · Lv ' + level(S.xp);
 }
 const typeBox = (id, ph = 'type it in English letters') => `<input class="ans-in" id="${id}" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${ph}" aria-label="Your answer" style="font-family:inherit">`;
 const micBtn = (id, label = 'Tap and say it') => `<button class="pri mic" id="${id}">${MIC.replace('aria-hidden', 'width="20" height="20" style="vertical-align:-4px" aria-hidden')} <span>${label}</span></button>`;
@@ -1155,6 +1328,44 @@ V.progress = () => {
   bindWeak(ws);
 };
 
+// ---------- admin page ----------
+const fmtD = t => t?.toDate ? t.toDate().toLocaleDateString() : '—';
+V.admin = async () => {
+  if (!isAdmin()) { view('<div class="wrap band"><h1>Admin</h1><p class="mut">Only the admin account can see this page.</p></div>'); return; }
+  view('<div class="wrap band"><h1>Admin</h1><p class="mut">Loading accounts…</p></div>');
+  let rows;
+  try { rows = (await fs.collection('users').get()).docs.map(d => ({ id: d.id, ...d.data() })); }
+  catch { view('<div class="wrap band"><h1>Admin</h1><p class="badt">Couldn\'t load accounts.</p></div>'); return; }
+  if (cur !== 'admin') return;
+  rows.sort((a, b) => (b.last?.seconds || 0) - (a.last?.seconds || 0));
+  view(`<div class="wrap band"><h1>Admin</h1>
+    <p class="mut">${rows.length} account${rows.length === 1 ? '' : 's'}. Guests aren't listed: their progress stays in their own browser.</p>
+    <div style="overflow-x:auto"><table class="adm"><thead><tr><th>Username</th><th>Email</th><th>Sign-in</th><th>Joined</th><th>Last active</th><th>XP</th><th>Words</th><th>Lessons</th><th></th></tr></thead><tbody>
+    ${rows.map(r => `<tr data-u="${esc(r.id)}"><td><b>${esc(r.username || '—')}</b></td><td>${esc(r.email || '')}</td><td>${r.provider === 'google.com' ? 'Google' : 'Email'}</td><td>${fmtD(r.created)}</td><td>${fmtD(r.last)}</td><td>${r.xp ?? '—'}</td><td>${r.words ?? '—'}</td><td>${r.lessons ?? '—'}</td>
+      <td style="white-space:nowrap">${r.id === fbUser.uid ? '<span class="small mut">you</span>' : `${r.uname ? '<button class="sm ghost" data-a="name">Reset username</button>' : ''}<button class="sm ghost" data-a="del">Delete data</button>`}</td></tr>`).join('')}
+    </tbody></table></div>
+    <p class="small mut" style="margin-top:12px">Delete data removes the account's username and saved progress. Their sign-in itself can only be removed in the Firebase console (Authentication → Users).</p>
+    <div id="admc"></div></div>`);
+  $$('.adm [data-a]').forEach(b => b.onclick = () => {
+    const tr = b.closest('tr'), r = rows.find(x => x.id === tr.dataset.u), who = esc(r.username || r.email || 'this account');
+    const del = b.dataset.a === 'del';
+    $('#admc').innerHTML = `<div class="card" style="margin-top:12px;background:var(--shu-soft)"><p>${del ? `Delete all saved progress and the username for <b>${who}</b>? This can't be undone.` : `Reset the username <b>${who}</b>? They'll pick a new one next time they sign in.`}</p>
+      <div class="row"><button class="pri" id="ay">${del ? 'Delete data' : 'Reset username'}</button><button class="ghost" id="an">Cancel</button></div></div>`;
+    $('#an').onclick = () => { $('#admc').innerHTML = ''; };
+    $('#ay').onclick = async () => {
+      try {
+        const batch = fs.batch();
+        if (r.uname) batch.delete(fs.doc('usernames/' + r.uname));
+        if (del) {
+          (await fs.collection('users/' + r.id + '/profiles').get()).docs.forEach(d => batch.delete(d.ref));
+          batch.delete(fs.doc('users/' + r.id));
+        } else batch.update(fs.doc('users/' + r.id), { username: firebase.firestore.FieldValue.delete(), uname: firebase.firestore.FieldValue.delete() });
+        await batch.commit(); toast(del ? 'Data deleted.' : 'Username reset.'); V.admin();
+      } catch { toast('That didn\'t work. Please try again.'); }
+    };
+  });
+};
+
 // ---------- profiles & settings ----------
 function onboard() {
   openDlg(`<div class="in" style="text-align:center">
@@ -1243,7 +1454,8 @@ $('#hProfile').onclick = () => { if (S) profileDlg(); };
 // ---------- boot ----------
 if (pid && profiles.find(p => p.id === pid)) loadProfile(pid);
 else if (profiles.length) loadProfile(profiles[0].id);
-if (S) route(); else { view('<div class="wrap band"><h1>Nihongo dojo</h1><p class="mut">Set up your profile to begin.</p></div>'); onboard(); }
+const onWeb = !(window.claude && claude.use) && !!window.firebase;
+if (S) route(); else { view('<div class="wrap band"><h1>Nihongo dojo</h1><p class="mut">Sign in or continue as a guest to begin.</p></div>'); if (!onWeb || isGuest()) onboard(); }
 setInterval(hdr, 60000);
-if (!(window.claude && claude.use)) initFirebase();
+if (onWeb) initFirebase();
 }
