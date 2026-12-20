@@ -1134,6 +1134,7 @@ V.story = id => {
     <h1>${esc(r.title)}</h1><p class="mut">${esc(r.en)}</p>
     <div class="row" style="margin:12px 0"><button class="sec" id="pall" data-need="voice">Play all</button><button class="ghost" id="tall">Show all English</button></div>
     <div id="sents">${r.s.map((s, i) => `<button class="sent" data-i="${i}" style="font-family:inherit;font-weight:500;line-height:1.6">${gloss(s[0])}<span class="en hidden">${esc(s[1])}</span></button>`).join('')}</div>
+    ${r.q ? `<h2 style="margin-top:24px">Check your understanding</h2><div id="sq">${r.q.map((q, i) => `<div class="card" style="margin-top:10px" data-q="${i}"><p style="margin:0 0 8px;font-weight:600">${esc(q[0])}</p><div class="row">${q[1].map((c, j) => `<button class="ghost sm" data-c="${j}">${esc(c)}</button>`).join('')}</div><p class="small fb" style="margin:6px 0 0"></p></div>`).join('')}</div>` : ''}
     <div class="row" style="margin-top:18px"><button class="pri" id="fin">${S.read[r.id] ? 'Done again' : 'Finished'}</button>${r.ai ? '<button class="ghost" id="del">Delete this story</button>' : ''}</div>
   </div></section>`);
   const lines = $$('.sent');
@@ -1148,6 +1149,12 @@ V.story = id => {
     }
     lines.forEach(l => l.classList.remove('playing')); playing = false; const b = $('#pall'); if (b) b.textContent = 'Play all';
   };
+  $$('#sq [data-q]').forEach(card => card.querySelectorAll('[data-c]').forEach(btn => btn.onclick = () => {
+    const q = r.q[+card.dataset.q], ok = +btn.dataset.c === q[2];
+    card.querySelectorAll('[data-c]').forEach(x => { x.disabled = true; if (+x.dataset.c === q[2]) x.classList.add('sec'); });
+    $('.fb', card).innerHTML = ok ? '<span class="okt">Correct!</span>' : `<span class="badt">Not quite.</span> The answer is "${esc(q[1][q[2]])}".`;
+    if (ok) addXP(2, 'read');
+  }));
   $('#fin').onclick = () => { const first = !S.read[r.id]; S.read[r.id] = 1; addXP(first ? 15 : 5, 'read'); toast(first ? '+15 XP. yoku dekimashita!' : '+5 XP'); location.hash = '#stories'; };
   const del = $('#del'); if (del) del.onclick = () => { S.gen = S.gen.filter(x => x.id !== r.id); delete S.read[r.id]; save(); location.hash = '#stories'; };
 };
