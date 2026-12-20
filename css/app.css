@@ -212,3 +212,8 @@ dialog .foot{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;paddin
 .fbars i.t{background:var(--shu)}
 .big-n{font-size:clamp(30px,4vw,44px);font-weight:900;line-height:1}
 footer{border-top:1px solid var(--line);margin-top:40px}
+
+/* word meanings on hover / tap */
+.gl{position:relative;cursor:help;text-decoration:underline dotted var(--mut);text-underline-offset:4px;text-decoration-thickness:1px}
+.gl:focus{outline:none}
+.gl:hover::after,.gl:focus-visible::after,.gl.on::after{content:attr(data-m);position:absolute;left:50%;bottom:calc(100% + 4px);transform:translateX(-50%);width:max-content;max-width:220px;background:var(--ink);color:var(--card);font:500 14px/1.35 'Zen Kaku Gothic New',sans-serif;padding:5px 9px;border-radius:6px;white-space:normal;text-align:center;z-index:30;pointer-events:none;box-shadow:0 2px 8px rgba(0,0,0,.18)}

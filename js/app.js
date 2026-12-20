@@ -49,6 +49,48 @@ const LS = {
   del(k) { try { localStorage.removeItem(k); } catch { } },
 };
 const LVN = { 5: 'Beginner', 4: 'Elementary', 3: 'Intermediate' }, lvName = l => LVN[String(l).replace('N', '')] || l;
+// ---- hover (or tap) a romaji word to see its meaning ----
+const PART = { wa: 'topic marker', ga: 'subject marker', o: 'object marker', wo: 'object marker', ni: 'to / at / in', de: 'at / by / with', e: 'to (direction)', to: 'and / with', mo: 'also / too', no: "'s / of", ka: 'question marker', ne: "right? / isn't it", yo: '(emphasis)', kara: 'from / because', made: 'until / as far as', desu: 'is / am / are', deshita: 'was / were', ja: '(not)', arimasen: 'is not', masu: '(polite ending)', imasu: 'is (there) / is ...-ing', imashita: 'was (there) / was ...-ing', imasen: 'is not (there)' };
+let GLD;
+function glossDict() {
+  if (GLD) return GLD;
+  const norm = r => r.toLowerCase().replace(/[^a-z' ]/g, ' ').split(/\s+/).filter(Boolean);
+  const stems = r => /suru$/.test(r) ? [r.slice(0, -4) + 'shi'] : r === 'kuru' ? ['ki'] : /tsu$/.test(r) ? [r.slice(0, -3) + 'chi'] : /su$/.test(r) ? [r.slice(0, -2) + 'shi'] : /ru$/.test(r) ? [r.slice(0, -2), r.slice(0, -2) + 'ri'] : [r.slice(0, -1) + 'i'];
+  const teForm = r => r === 'iku' ? 'itte' : /suru$/.test(r) ? r.slice(0, -4) + 'shite' : r === 'kuru' ? 'kite' : /(iru|eru)$/.test(r) ? r.slice(0, -2) + 'te'
+    : /(u|tsu|ru)$/.test(r) && !/(mu|bu|nu|ku|gu|su)$/.test(r) ? r.replace(/(tsu|ru|u)$/, 'tte') : /(mu|bu|nu)$/.test(r) ? r.slice(0, -2) + 'nde'
+    : /ku$/.test(r) ? r.slice(0, -2) + 'ite' : /gu$/.test(r) ? r.slice(0, -2) + 'ide' : /su$/.test(r) ? r.slice(0, -2) + 'shite' : null;
+  GLD = { one: new Map(), multi: [], verb: [] };
+  IDS.forEach(id => {
+    const it = ITEMS[id], t = norm(it.r);
+    if (t.length > 1) { GLD.multi.push([t, it.m]); if (t.length === 2 && t[1] === 'suru') GLD.verb.push([t[0] + 'shi', it.m]); }
+    else if (t.length) {
+      if (!GLD.one.has(t[0])) GLD.one.set(t[0], it.m);
+      if (it.c === 'verbs') { stems(t[0]).forEach(st => st.length > 1 && GLD.verb.push([st + 'mas', it.m])); const te = teForm(t[0]); if (te && te.length > 3) GLD.verb.push([te, it.m]); }
+    }
+  });
+  GLD.multi.sort((a, b) => b[0].length - a[0].length);
+  GLD.verb.sort((a, b) => b[0].length - a[0].length);
+  return GLD;
+}
+const tip = (w, m) => `<span class="gl" tabindex="0" data-m="${esc(m)}">${esc(w)}</span>`;
+function gloss(text) {
+  const D = glossDict(), p = String(text ?? '').split(/([A-Za-z']+)/);
+  let out = '';
+  for (let i = 0; i < p.length;) {
+    if (i % 2 === 0) { out += esc(p[i]); i++; continue; }
+    const hit = D.multi.find(([t]) => t.every((w, k) => (p[i + 2 * k] || '').toLowerCase() === w && (k === 0 || /^\s+$/.test(p[i + 2 * k - 1]))));
+    if (hit) { const end = i + 2 * (hit[0].length - 1); out += tip(p.slice(i, end + 1).join(''), hit[1]); i = end + 1; continue; }
+    const w = p[i].toLowerCase(), m = D.one.get(w) || D.verb.find(([st]) => w.startsWith(st))?.[1] || PART[w];
+    out += m ? tip(p[i], m) : esc(p[i]); i++;
+  }
+  return out;
+}
+// Phones have no hover: a tap shows the meaning instead (and doesn't also press the sentence under it).
+document.addEventListener('click', e => {
+  const g = e.target.closest?.('.gl');
+  document.querySelectorAll('.gl.on').forEach(x => x !== g && x.classList.remove('on'));
+  if (g && !matchMedia('(hover: hover)').matches) { g.classList.toggle('on'); e.stopPropagation(); e.preventDefault(); }
+}, true);
 const DEF = { newPerDay: 10, goal: 60, voice: 'auto', rate: 0.9, auto: true, adapt: true, tutor: 'quick', tlvl: 'N5' };
 const blank = name => ({ v: 1, name, t: Date.now(), xp: 0, days: {}, srs: {}, gram: {}, read: {}, rv: { n: 0, ok: 0 }, tutorN: 0, gen: [], set: { ...DEF } });
 function fix(s) {
@@ -663,7 +705,7 @@ V.lesson = id => {
     <div style="margin-top:16px">${L.body.map(p => `<p style="line-height:1.8">${esc(p)}</p>`).join('')}</div>
     <h2 style="margin-top:22px">Examples</h2>
     <p class="small mut">Play each one and repeat it out loud.</p>
-    ${L.ex.map(e => `<div class="exl"><div class="row" style="flex-wrap:nowrap;align-items:flex-start"><span class="j" style="flex:1;font-weight:600">${esc(e[0])}</span>${spk(e[2])}</div><span class="mut">${esc(e[1])}</span></div>`).join('')}
+    ${L.ex.map(e => `<div class="exl"><div class="row" style="flex-wrap:nowrap;align-items:flex-start"><span class="j" style="flex:1;font-weight:600">${gloss(e[0])}</span>${spk(e[2])}</div><span class="mut">${esc(e[1])}</span></div>`).join('')}
     <div class="card" style="margin-top:18px" data-need="sample">
       <h3>Ask the tutor about this lesson</h3>
       <div class="row"><input id="askq" placeholder="e.g. When do I use ni instead of de?" style="flex:1 1 240px" aria-label="Question"><button class="sec" id="ask">Ask</button><button class="ghost" id="more">More examples</button></div>
@@ -711,7 +753,7 @@ function mountQ(box, q, onDone) {
   const mark = (ok, extra = '') => {
     if (over) return; over = true;
     const full = q.t === 'mc' ? q.full : q.t === 'order' ? q.tiles.join(' ') : '';
-    $('.fb', box).innerHTML = `<p class="${ok ? 'okt' : 'badt'}">${ok ? 'Correct!' : 'Not quite.'} ${extra}</p>${full ? `<div class="row"><span style="font-size:20px;font-weight:600">${esc(full)}</span>${q.jp ? spk(q.jp) : ''}</div>` : ''}${q.en ? `<div class="mut">${esc(q.en)}</div>` : ''}`;
+    $('.fb', box).innerHTML = `<p class="${ok ? 'okt' : 'badt'}">${ok ? 'Correct!' : 'Not quite.'} ${extra}</p>${full ? `<div class="row"><span style="font-size:20px;font-weight:600">${gloss(full)}</span>${q.jp ? spk(q.jp) : ''}</div>` : ''}${q.en ? `<div class="mut">${esc(q.en)}</div>` : ''}`;
     refreshCaps();
     if (ok && q.jp && S.set.auto) say(q.jp);
     onDone(ok);
@@ -769,7 +811,7 @@ function pickSentence(pool) {
 function heardSentence(skill, ok) { practised(skill, ok); if (skill === 'listen') S.ear = A.nextAbility(S.ear, ok); save(); }
 const playRow = `<div class="row" style="justify-content:center"><button class="sec" id="p1">${SPK.replace('aria-hidden', 'width="20" height="20" aria-hidden')} Play</button><button class="ghost" id="p2">Slow</button></div>`;
 const bindPlayRow = it => { $('#p1').onclick = () => say(it.jp); $('#p2').onclick = () => say(it.jp, .65); };
-const sentenceAnswer = it => `<div class="answer"><div style="font-size:24px;font-weight:600;line-height:1.5">${esc(it.r)}</div><div class="mut">${esc(it.en)}</div></div>`;
+const sentenceAnswer = it => `<div class="answer"><div style="font-size:24px;font-weight:600;line-height:1.5">${gloss(it.r)}</div><div class="mut">${esc(it.en)}</div></div>`;
 function mountMeaning(fl, it, pool, onDone) {
   const opts = shuffle([it, ...shuffle(pool.filter(p => p.en !== it.en)).slice(0, 3)]);
   fl.innerHTML = `<div class="kind">Listen and choose the meaning</div>${playRow}<div class="choices" style="grid-template-columns:1fr;max-width:none">${opts.map((o, i) => `<button data-i="${i}" style="font-size:17px;text-align:left">${esc(o.en)}</button>`).join('')}</div><div id="lb"></div>`;
@@ -808,7 +850,7 @@ V.listen = () => {
     };
     $('#dchk').onclick = go; inp.onkeydown = e => { if (e.key === 'Enter') go(); };
   } else {
-    fl.innerHTML = `<div class="kind">Listen, then say it yourself</div><div style="font-size:26px;font-weight:600;line-height:1.5">${esc(it.r)}</div><div class="mut">${esc(it.en)}</div>${playBtns}
+    fl.innerHTML = `<div class="kind">Listen, then say it yourself</div><div style="font-size:26px;font-weight:600;line-height:1.5">${gloss(it.r)}</div><div class="mut">${esc(it.en)}</div>${playBtns}
       <div data-need="dict" style="margin-top:12px">${micBtn('rec', 'Tap and speak')}<p id="heard" style="font-size:20px;min-height:30px"></p><p id="sres"></p></div>
       <div data-need="nodict" style="margin-top:12px"><p class="small mut">Speech checking isn't available here. Copy the audio out loud (shadowing), then rate yourself.</p><div class="row" style="justify-content:center"><button class="ghost" id="selfok">I said it smoothly</button><button class="ghost" id="selfno">Needs more practice</button></div></div>`;
     bindPlay(); say(it.jp);
@@ -878,7 +920,7 @@ V.story = id => {
     <p class="small mut" style="margin:14px 0 0">${lvName(r.lv)}${r.ai ? ' · written by Claude' : ''}</p>
     <h1>${esc(r.title)}</h1><p class="mut">${esc(r.en)}</p>
     <div class="row" style="margin:12px 0"><button class="sec" id="pall" data-need="voice">Play all</button><button class="ghost" id="tall">Show all English</button></div>
-    <div id="sents">${r.s.map((s, i) => `<button class="sent" data-i="${i}" style="font-family:inherit;font-weight:500;line-height:1.6">${esc(s[0])}<span class="en hidden">${esc(s[1])}</span></button>`).join('')}</div>
+    <div id="sents">${r.s.map((s, i) => `<button class="sent" data-i="${i}" style="font-family:inherit;font-weight:500;line-height:1.6">${gloss(s[0])}<span class="en hidden">${esc(s[1])}</span></button>`).join('')}</div>
     <div class="row" style="margin-top:18px"><button class="pri" id="fin">${S.read[r.id] ? 'Done again' : 'Finished'}</button>${r.ai ? '<button class="ghost" id="del">Delete this story</button>' : ''}</div>
   </div></section>`);
   const lines = $$('.sent');
