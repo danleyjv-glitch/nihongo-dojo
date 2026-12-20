@@ -591,7 +591,7 @@ function route() {
   else if (h.startsWith('talk-')) { base = 'talkOne'; arg = h.slice(5); }
   if (!V[base]) base = 'home';
   cur = base;
-  const navKey = base === 'lesson' ? 'lessons' : base === 'story' ? 'stories' : base === 'talkOne' ? 'talk' : base;
+  const navKey = base === 'lesson' || base === 'verbs' || base === 'build' ? 'lessons' : base === 'story' ? 'stories' : base === 'talkOne' ? 'talk' : base;
   $$('#nav a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === '#' + navKey));
   V[base](arg);
   refreshCaps();
@@ -903,6 +903,7 @@ V.lessons = () => {
   view(`<section class="band"><div class="wrap">
     <h1>Lessons</h1>
     <p class="mut">${LESSONS.length} grammar lessons, from your first sentences to polite speech. Each has a short explanation, examples you can hear, and practice.</p>
+    <div class="row" style="margin-top:12px"><a class="btn sec" href="#verbs">Verb drill</a><a class="btn ghost" href="#build">Sentence builder</a></div>
     ${grp.map(g => `<h2 style="margin-top:24px">${lvName(g.lv)}</h2><div class="lessons">${g.ls.map(l => {
     const r = S.gram[l.id]; return `<a class="lesson ${r?.done ? 'done' : ''}" href="#lesson-${l.id}"><span class="n">${LESSON[l.id].n}</span><div><b>${esc(l.title)}</b><div class="small mut">${esc(l.pattern)}</div></div><span class="small mut">${r ? `Best ${r.best}%` : 'Start'}</span></a>`;
   }).join('')}</div>`).join('')}
@@ -1158,6 +1159,57 @@ V.story = id => {
   }));
   $('#fin').onclick = () => { const first = !S.read[r.id]; S.read[r.id] = 1; addXP(first ? 15 : 5, 'read'); toast(first ? '+15 XP. yoku dekimashita!' : '+5 XP'); location.hash = '#stories'; };
   const del = $('#del'); if (del) del.onclick = () => { S.gen = S.gen.filter(x => x.id !== r.id); delete S.read[r.id]; save(); location.hash = '#stories'; };
+};
+
+// ---------- verb drill: type the asked form; weak forms come up more ----------
+const VB = window.VERBS, VERB_IDS = IDS.filter(id => ITEMS[id].c === 'verbs');
+const VD = { forms: null };
+V.verbs = () => {
+  const all = Object.keys(VB.FORMS), on = VD.forms || all;
+  const stat = f => S.vf[f] || { n: 0, ok: 0 };
+  view(`<section class="band"><div class="wrap" style="max-width:760px">
+    <a href="#lessons" class="small mut">← Lessons</a>
+    <h1>Verb drill</h1>
+    <p class="mut">Type the form that's asked for, in English letters. Forms you get wrong come up more often.</p>
+    <div class="row" id="vfs" style="margin:10px 0">${all.map(f => { const t = stat(f); return `<button class="sm ${on.includes(f) ? 'sec' : 'ghost'}" data-f="${f}">${VB.FORMS[f].label}${t.n ? ` · ${Math.round(100 * t.ok / t.n)}%` : ''}</button>`; }).join('')}</div>
+    <div class="card" id="vcard"></div>
+  </div></section>`);
+  $$('#vfs [data-f]').forEach(b => b.onclick = () => {
+    const f = b.dataset.f, cur = VD.forms || all.slice();
+    const next = cur.includes(f) ? cur.filter(x => x !== f) : [...cur, f];
+    VD.forms = next.length ? next : all.slice(); V.verbs();
+  });
+  let n = 0, right = 0;
+  const pickForm = () => {
+    const fs = VD.forms || all, w = fs.map(f => { const t = stat(f); return t.n ? 1 + 3 * (1 - t.ok / t.n) : 2; });
+    let r = Math.random() * w.reduce((a, b) => a + b, 0); for (let i = 0; i < fs.length; i++) { r -= w[i]; if (r <= 0) return fs[i]; } return fs[0];
+  };
+  const pickVerb = () => { const known = VERB_IDS.filter(id => S.srs[id]); const pool = known.length >= 8 && Math.random() < .7 ? known : VERB_IDS; return ITEMS[pool[Math.floor(Math.random() * pool.length)]]; };
+  const ask = () => {
+    if (n >= 10) {
+      $('#vcard').innerHTML = `<div style="text-align:center"><h2>otsukaresama!</h2><p>You got ${right} of 10.</p><div class="row" style="justify-content:center"><button class="pri" id="vagain">Another 10</button><a class="btn ghost" href="#lessons">Back to lessons</a></div></div>`;
+      $('#vagain').onclick = () => V.verbs(); return;
+    }
+    const it = pickVerb(), f = pickForm(), ans = VB.conjugate(it.r, f);
+    $('#vcard').innerHTML = `<div class="small mut">${n + 1} of 10 · ${VB.FORMS[f].label}</div>
+      <p style="font-size:20px;margin:8px 0 12px">${esc(VB.FORMS[f].en[0].toUpperCase() + VB.FORMS[f].en.slice(1))} of <b>${esc(it.r)}</b> <span class="mut">(${esc(it.m)})</span></p>
+      <div class="row"><input class="ans-in" id="vin" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="type it in English letters" aria-label="Your answer" style="flex:1 1 220px;font-family:inherit"><button class="sec" id="vck">Check</button></div>
+      <div id="vfb" style="margin-top:10px"></div>`;
+    const inp = $('#vin'); inp.focus();
+    const check = () => {
+      const v = inp.value.trim(); if (!v) return;
+      const ok = norm2(v.replace(/\s+/g, '')) === norm2(ans.replace(/\s+/g, ''));
+      const t = S.vf[f] = stat(f); t.n++; if (ok) { t.ok++; right++; addXP(2, 'verb'); } else save();
+      n++;
+      $('#vfb').innerHTML = `<p class="${ok ? 'okt' : 'badt'}" style="margin:0">${ok ? 'Correct!' : 'Not quite.'}</p><div class="row" style="margin-top:4px"><span style="font-size:22px;font-weight:600">${esc(ans)}</span>${spk(K.romajiToKana(ans.replace(/\s+/g, '')))}</div>${ok ? '' : `<div class="small mut">You typed: ${esc(v)}</div>`}
+        <button class="pri" id="vnext" style="margin-top:10px">${n >= 10 ? 'See results' : 'Next'}</button>`;
+      inp.disabled = true; $('#vck').disabled = true; refreshCaps();
+      if (S.set.auto) say(K.romajiToKana(ans.replace(/\s+/g, '')));
+      const nx = $('#vnext'); nx.focus(); nx.onclick = ask;
+    };
+    $('#vck').onclick = check; inp.addEventListener('keydown', e => { if (e.key === 'Enter') check(); });
+  };
+  ask();
 };
 
 // ---------- dialogues: listen, then play one side ----------
