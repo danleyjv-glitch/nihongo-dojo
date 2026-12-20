@@ -48,6 +48,7 @@ const LS = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { } },
   del(k) { try { localStorage.removeItem(k); } catch { } },
 };
+const LVN = { 5: 'Beginner', 4: 'Elementary', 3: 'Intermediate' }, lvName = l => LVN[String(l).replace('N', '')] || l;
 const DEF = { newPerDay: 10, goal: 60, voice: 'auto', rate: 0.9, auto: true, adapt: true, tutor: 'quick', tlvl: 'N5' };
 const blank = name => ({ v: 1, name, t: Date.now(), xp: 0, days: {}, srs: {}, gram: {}, read: {}, rv: { n: 0, ok: 0 }, tutorN: 0, gen: [], set: { ...DEF } });
 function fix(s) {
@@ -356,10 +357,10 @@ function model() {
   const g5 = gl(5), g4 = gl(4), g3 = gl(3);
   const st = [
     { name: 'First phrases', sub: `${learned(ph)} / ${ph.length}`, p: learned(ph) / ph.length, href: '#study' },
-    { name: 'N5 words', sub: `${learned(w5)} / ${w5.length}`, p: learned(w5) / w5.length, href: '#study' },
-    { name: 'N5 grammar', sub: `${done(g5)} / ${g5.length} lessons`, p: done(g5) / g5.length, href: '#lessons' },
+    { name: 'Beginner words', sub: `${learned(w5)} / ${w5.length}`, p: learned(w5) / w5.length, href: '#study' },
+    { name: 'Beginner grammar', sub: `${done(g5)} / ${g5.length} lessons`, p: done(g5) / g5.length, href: '#lessons' },
     { name: 'Listening', sub: `${drills()} / 100 drills`, p: Math.min(1, drills() / 100), href: '#listen' },
-    { name: 'N4', sub: 'words and grammar', p: (learned(w4) / w4.length + done(g4) / g4.length) / 2, href: '#lessons' },
+    { name: 'Elementary', sub: 'words and grammar', p: (learned(w4) / w4.length + done(g4) / g4.length) / 2, href: '#lessons' },
     { name: 'Conversation', sub: `${S.tutorN} tutor messages`, p: (done(g3) / g3.length + Math.min(1, S.tutorN / 100)) / 2, href: '#tutor' },
   ];
   const curI = st.findIndex(s => s.p < .9);
@@ -415,7 +416,7 @@ V.home = () => {
       <span class="tag">Phrase of the day</span>
       <div class="big" style="font-size:clamp(36px,6vw,64px);margin-top:18px">${esc(w.r)}</div>
       <p style="font-size:20px;font-weight:700;margin:6px 0 10px">${esc(w.m)}</p>
-      <div class="row" style="justify-content:center">${spk(w.k)}<span class="chip">N${w.lv} · ${esc(CATS[w.c] || w.c)}</span></div>
+      <div class="row" style="justify-content:center">${spk(w.k)}<span class="chip">${lvName(w.lv)} · ${esc(CATS[w.c] || w.c)}</span></div>
     </div>
   </div></section>
   <section class="band"><div class="wrap">
@@ -566,7 +567,7 @@ function showExtra(entry) {
 function wordFull(it, hideWord) {
   return `${hideWord ? '' : `<div class="big" style="${romFs(it.r)}">${esc(it.r)}</div>`}
     <div class="ex" style="justify-content:center">${spk(it.k)}</div>
-    <div class="meaning">${esc(it.m)}</div><div class="kind">${esc(CATS[it.c] || it.c)} · JLPT N${it.lv}</div>`;
+    <div class="meaning">${esc(it.m)}</div><div class="kind">${esc(CATS[it.c] || it.c)} · ${lvName(it.lv)}</div>`;
 }
 function grade(g) {
   const id = SES.cur, wasNew = !S.srs[id];
@@ -603,12 +604,12 @@ V.words = () => {
   const counts = { new: 0, lrn: 0, yng: 0, mat: 0 }; IDS.forEach(id => counts[status(id)]++);
   view(`<section class="band"><div class="wrap">
     <h1>Words</h1>
-    <p class="mut">${IDS.length} everyday words and phrases for JLPT N5–N4. New words join your daily review automatically, ${S.set.newPerDay} a day. Tap the speaker to hear one.</p>
+    <p class="mut">${IDS.length} everyday words and phrases for beginners. New words join your daily review automatically, ${S.set.newPerDay} a day. Tap the speaker to hear one.</p>
     <div class="row" style="margin:12px 0">${Object.entries(counts).map(([k, n]) => `<span class="chip ${k}">${STL[k]} · ${n}</span>`).join('')}</div>
     <div class="row" style="margin-bottom:12px">
       <input id="wq" placeholder="Search romaji or English" value="${esc(WF.q)}" style="flex:2 1 220px" aria-label="Search">
       <select id="wc" aria-label="Topic"><option value="">All topics</option>${Object.entries(CATS).map(([k, l]) => `<option value="${k}" ${WF.cat === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
-      <select id="wl" aria-label="Level"><option value="">N5 + N4</option><option value="5" ${WF.lv === '5' ? 'selected' : ''}>N5</option><option value="4" ${WF.lv === '4' ? 'selected' : ''}>N4</option></select>
+      <select id="wl" aria-label="Level"><option value="">All levels</option><option value="5" ${WF.lv === '5' ? 'selected' : ''}>Beginner</option><option value="4" ${WF.lv === '4' ? 'selected' : ''}>Elementary</option></select>
       <select id="ws" aria-label="Status"><option value="">Any status</option>${Object.entries(STL).map(([k, l]) => `<option value="${k}" ${WF.st === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
     </div>
     <div class="vlist" id="wlist"></div>
@@ -617,7 +618,7 @@ V.words = () => {
     const q = WF.q.trim().toLowerCase(), qs = q.replace(/\s+/g, ''), qre = new RegExp('\\b' + q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
     const rows = IDS.map(id => ITEMS[id]).filter(it => (!WF.cat || it.c === WF.cat) && (!WF.lv || it.lv === +WF.lv) && (!WF.st || status(it.id) === WF.st)
       && (!q || it.r.replace(/\s+/g, '').includes(qs) || qre.test(it.m.toLowerCase()) || (qs.length > 1 && norm2(it.k).startsWith(norm2(qs)))));
-    $('#wlist').innerHTML = rows.length ? rows.map(it => `<div class="vrow"><div><div class="w">${esc(it.r)}</div><div class="rd">${esc(CATS[it.c] || it.c)} · N${it.lv}</div></div>
+    $('#wlist').innerHTML = rows.length ? rows.map(it => `<div class="vrow"><div><div class="w">${esc(it.r)}</div><div class="rd">${esc(CATS[it.c] || it.c)} · ${lvName(it.lv)}</div></div>
       <div class="mn">${esc(it.m)}</div>${chip(status(it.id))}${spk(it.k)}</div>`).join('') : '<p class="mut">No words match.</p>';
     refreshCaps();
   };
@@ -629,7 +630,7 @@ V.words = () => {
 };
 addEventListener('claude:export', e => {
   if (!S) return;
-  if ($('#wlist')) e.detail.setRows('#wlist', IDS.map(id => { const it = ITEMS[id]; return { Romaji: it.r, Meaning: it.m, Topic: CATS[it.c] || it.c, Level: 'N' + it.lv, Status: STL[status(id)] }; }));
+  if ($('#wlist')) e.detail.setRows('#wlist', IDS.map(id => { const it = ITEMS[id]; return { Romaji: it.r, Meaning: it.m, Topic: CATS[it.c] || it.c, Level: lvName(it.lv), Status: STL[status(id)] }; }));
 });
 
 // ---------- Claude helpers ----------
@@ -646,7 +647,7 @@ V.lessons = () => {
   view(`<section class="band"><div class="wrap">
     <h1>Lessons</h1>
     <p class="mut">${LESSONS.length} grammar lessons, from your first sentences to polite speech. Each has a short explanation, examples you can hear, and practice.</p>
-    ${grp.map(g => `<h2 style="margin-top:24px">JLPT N${g.lv}</h2><div class="lessons">${g.ls.map(l => {
+    ${grp.map(g => `<h2 style="margin-top:24px">${lvName(g.lv)}</h2><div class="lessons">${g.ls.map(l => {
     const r = S.gram[l.id]; return `<a class="lesson ${r?.done ? 'done' : ''}" href="#lesson-${l.id}"><span class="n">${LESSON[l.id].n}</span><div><b>${esc(l.title)}</b><div class="small mut">${esc(l.pattern)}</div></div><span class="small mut">${r ? `Best ${r.best}%` : 'Start'}</span></a>`;
   }).join('')}</div>`).join('')}
   </div></section>`);
@@ -656,7 +657,7 @@ V.lesson = id => {
   const i = LESSONS.findIndex(g => g.id === id), nx = LESSONS[i + 1];
   view(`<section class="band"><div class="wrap" style="max-width:860px">
     <a href="#lessons" class="small mut">← All lessons</a>
-    <p class="small mut" style="margin:14px 0 4px">Lesson ${L.n} · JLPT N${L.lv}</p>
+    <p class="small mut" style="margin:14px 0 4px">Lesson ${L.n} · ${lvName(L.lv)}</p>
     <h1>${esc(L.title)}</h1>
     <div class="pattern">${esc(L.pattern)}</div>
     <div style="margin-top:16px">${L.body.map(p => `<p style="line-height:1.8">${esc(p)}</p>`).join('')}</div>
@@ -837,12 +838,12 @@ V.stories = () => {
   view(`<section class="band"><div class="wrap">
     <h1>Stories</h1>
     <p class="mut">Short stories and conversations in romaji with audio. Listen first, then tap a line to see the English.</p>
-    <div class="grid" style="margin-top:16px">${allStories().map(r => `<a class="tile" href="#story-${r.id}"><div class="row" style="justify-content:space-between"><span class="chip">N${r.lv}${r.ai ? ' · AI' : ''}</span>${S.read[r.id] ? '<span class="chip mat">Done</span>' : ''}</div>
+    <div class="grid" style="margin-top:16px">${allStories().map(r => `<a class="tile" href="#story-${r.id}"><div class="row" style="justify-content:space-between"><span class="chip">${lvName(r.lv)}${r.ai ? ' · AI' : ''}</span>${S.read[r.id] ? '<span class="chip mat">Done</span>' : ''}</div>
       <h3 style="font-size:22px;margin-top:10px">${esc(r.title)}</h3><p class="mut small">${esc(r.en)} · ${r.s.length} lines</p></a>`).join('')}</div>
     <div class="card" style="margin-top:22px" data-need="sample">
       <h2>Make a new story</h2>
       <p class="small mut">Claude writes a fresh story at your level, in romaji with English and audio. It's saved here for you.</p>
-      <div class="row"><select id="glv" aria-label="Level">${['N5', 'N4', 'N3'].map(l => `<option ${S.set.tlvl === l ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <div class="row"><select id="glv" aria-label="Level">${['N5', 'N4', 'N3'].map(l => `<option value="${l}" ${S.set.tlvl === l ? 'selected' : ''}>${lvName(l)}</option>`).join('')}</select>
       <input id="gtopic" placeholder="Topic, e.g. a rainy day in Osaka" style="flex:1 1 240px" aria-label="Topic"><button class="pri" id="gen">Write it</button></div>
       <p id="gstat" class="small mut"></p>
     </div>
@@ -874,7 +875,7 @@ V.story = id => {
   let showAll = false, playing = false;
   view(`<section class="band"><div class="wrap" style="max-width:860px">
     <a href="#stories" class="small mut">← All stories</a>
-    <p class="small mut" style="margin:14px 0 0">JLPT N${r.lv}${r.ai ? ' · written by Claude' : ''}</p>
+    <p class="small mut" style="margin:14px 0 0">${lvName(r.lv)}${r.ai ? ' · written by Claude' : ''}</p>
     <h1>${esc(r.title)}</h1><p class="mut">${esc(r.en)}</p>
     <div class="row" style="margin:12px 0"><button class="sec" id="pall" data-need="voice">Play all</button><button class="ghost" id="tall">Show all English</button></div>
     <div id="sents">${r.s.map((s, i) => `<button class="sent" data-i="${i}" style="font-family:inherit;font-weight:500;line-height:1.6">${esc(s[0])}<span class="en hidden">${esc(s[1])}</span></button>`).join('')}</div>
@@ -932,7 +933,7 @@ V.tutor = () => {
     <div data-need="sample">
     <div class="chatwrap" style="margin-top:14px">
       <div>
-        <div class="field"><span>Level</span><div class="seg" id="tlv">${['N5', 'N4', 'N3'].map(l => `<button data-k="${l}" class="${S.set.tlvl === l ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+        <div class="field"><span>Level</span><div class="seg" id="tlv">${['N5', 'N4', 'N3'].map(l => `<button data-k="${l}" class="${S.set.tlvl === l ? 'on' : ''}">${lvName(l)}</button>`).join('')}</div></div>
         <div class="field"><span>Scenario</span><div class="scen" id="scen">${SCEN.map(s => `<button data-k="${s[0]}" class="${TUT.scen === s[0] ? 'on' : ''}">${s[1]}</button>`).join('')}</div></div>
       </div>
       <div class="card">
