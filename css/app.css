@@ -226,3 +226,10 @@ footer{border-top:1px solid var(--line);margin-top:40px}
 /* dialogues */
 .bub{max-width:86%;margin:10px 0;padding:10px 14px;border-radius:14px;background:var(--card);border:1px solid var(--line)}
 .bub.b1{margin-left:auto;background:var(--shu-soft);border-color:transparent}
+
+/* sentence builder */
+.sbrow{display:flex;flex-wrap:wrap;gap:8px;min-height:48px;align-items:center;padding:8px 0}
+.sbrow.ans{border-bottom:2px dashed var(--line);margin-bottom:8px}
+.tile-w{padding:8px 12px;border-radius:10px;border:1px solid var(--line);background:var(--card);font:inherit;font-size:17px;cursor:pointer}
+.tile-w.on{background:var(--shu-soft);border-color:transparent}
+.tile-w.gone{visibility:hidden}

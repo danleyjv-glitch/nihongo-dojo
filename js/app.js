@@ -215,11 +215,13 @@ async function afterAuth(u) {
 }
 async function startSync(u) {
   cloudWhere = 'your account'; colBase = () => 'users/' + uid + '/profiles';
+  const was = S;
   await syncWith(fs, u.uid, 0, () => startSync(u));
   if (!S) { loadProfile(newProfile(acct.username)); save(); }
   LS.del('rj.guest');
   if ($('#dlg').open && $('#dlgBody [data-gate]')) closeDlg();
-  navAdmin(); acctUI(); hdr(); route();
+  navAdmin(); acctUI(); hdr();
+  if (S !== was || cur === 'admin') route(); // redraw only if the profile changed, so a page in use isn't reset
 }
 
 function gateDlg(html, bind, skip = false) { openDlg(`<div class="in" data-gate${skip ? ' data-skip' : ''}>${html}</div>`, bind); }
@@ -1208,6 +1210,73 @@ V.verbs = () => {
       const nx = $('#vnext'); nx.focus(); nx.onclick = ask;
     };
     $('#vck').onclick = check; inp.addEventListener('keydown', e => { if (e.key === 'Enter') check(); });
+  };
+  ask();
+};
+
+// ---------- sentence builder: tap the words into order ----------
+let SBP = null;
+function buildPool() {
+  if (SBP) return SBP;
+  const add = (r, en, jp, lv) => {
+    const t = String(r).toLowerCase().replace(/^[a-z ]+: /, '').replace(/[^a-z' ]/g, ' ').split(/\s+/).filter(Boolean);
+    const e = String(en).replace(/^[A-Za-z]+: /, '');
+    if (t.length >= 3 && t.length <= 9 && !/[“"]/.test(e)) SBP.push({ t, en: e, jp, lv });
+  };
+  SBP = [];
+  LESSONS.forEach(g => g.ex.forEach(e => add(e[0], e[1], e[2], g.lv)));
+  STORIES.forEach(st => st.s.forEach(e => add(e[0], e[1], e[2], st.lv)));
+  (window.DIALOGUES || []).forEach(d => d.l.forEach(e => add(e[1], e[2], e[3], d.lv)));
+  return SBP;
+}
+const SBS = { lv: 5 };
+V.build = () => {
+  const pool = buildPool().filter(x => x.lv === SBS.lv || (SBS.lv === 4 && x.lv === 3));
+  view(`<section class="band"><div class="wrap" style="max-width:760px">
+    <a href="#lessons" class="small mut">← Lessons</a>
+    <h1>Sentence builder</h1>
+    <p class="mut">Tap the words to build the Japanese sentence. Tap a word in your sentence to take it back.</p>
+    <div class="row" style="margin:10px 0">${[5, 4].map(l => `<button class="sm ${SBS.lv === l ? 'sec' : 'ghost'}" data-lv="${l}">${lvName(l)}</button>`).join('')}<span class="small mut">${pool.length} sentences</span></div>
+    <div class="card" id="sbc"></div>
+  </div></section>`);
+  $$('[data-lv]').forEach(b => b.onclick = () => { SBS.lv = +b.dataset.lv; V.build(); });
+  let n = 0, right = 0; const used = new Set();
+  const ask = () => {
+    if (n >= 10) {
+      $('#sbc').innerHTML = `<div style="text-align:center"><h2>otsukaresama!</h2><p>You built ${right} of 10 sentences right the first time.</p><div class="row" style="justify-content:center"><button class="pri" id="sbagain">Another 10</button><a class="btn ghost" href="#lessons">Back to lessons</a></div></div>`;
+      $('#sbagain').onclick = () => V.build(); return;
+    }
+    let it; do { it = pool[Math.floor(Math.random() * pool.length)]; } while (used.has(it) && used.size < pool.length); used.add(it);
+    const tiles = it.t.map((w, i) => ({ w, i }));
+    for (let i = tiles.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [tiles[i], tiles[j]] = [tiles[j], tiles[i]]; }
+    if (tiles.every((x, k) => x.w === it.t[k]) && tiles.length > 1) tiles.push(tiles.shift());
+    let built = [], tries = 0;
+    $('#sbc').innerHTML = `<div class="small mut">${n + 1} of 10</div>
+      <p style="font-size:20px;margin:8px 0 12px">“${esc(it.en)}”</p>
+      <div id="sbans" class="sbrow ans"></div><div id="sbbank" class="sbrow"></div>
+      <div class="row" style="margin-top:12px"><button class="sec" id="sbck" disabled>Check</button><button class="ghost" id="sbsk">Show me</button></div><div id="sbfb" style="margin-top:10px"></div>`;
+    const draw = () => {
+      $('#sbans').innerHTML = built.length ? built.map((x, k) => `<button class="tile-w on" data-k="${k}">${esc(x.w)}</button>`).join('') : '<span class="small mut">Your sentence appears here</span>';
+      $('#sbbank').innerHTML = tiles.map((x, k) => built.includes(x) ? `<button class="tile-w gone" disabled>${esc(x.w)}</button>` : `<button class="tile-w" data-b="${k}">${esc(x.w)}</button>`).join('');
+      $$('#sbans [data-k]').forEach(b => b.onclick = () => { built.splice(+b.dataset.k, 1); draw(); });
+      $$('#sbbank [data-b]').forEach(b => b.onclick = () => { built.push(tiles[+b.dataset.b]); draw(); });
+      $('#sbck').disabled = built.length !== tiles.length;
+    };
+    const finish = ok => {
+      n++; if (ok && tries === 1) { right++; addXP(3, 'build'); } else save();
+      $('#sbans').innerHTML = `<span style="font-size:22px;font-weight:600;line-height:1.6">${gloss(it.t.join(' '))}</span>`;
+      $('#sbbank').innerHTML = ''; $('#sbck').remove(); $('#sbsk').remove();
+      $('#sbfb').innerHTML = `<p class="${ok ? 'okt' : 'mut'}" style="margin:0">${ok ? (tries === 1 ? 'Correct!' : 'Got it!') : 'Here is the sentence.'}</p><div class="row" style="margin-top:6px">${spk(it.jp)}<button class="pri" id="sbnext">${n >= 10 ? 'See results' : 'Next'}</button></div>`;
+      refreshCaps(); if (S.set.auto) say(it.jp);
+      const nx = $('#sbnext'); nx.focus(); nx.onclick = ask;
+    };
+    $('#sbck').onclick = () => {
+      tries++;
+      if (built.map(x => x.w).join(' ') === it.t.join(' ')) finish(true);
+      else { $('#sbfb').innerHTML = '<p class="badt" style="margin:0">Not quite. Tap words in your sentence to move them back, then try again.</p>'; }
+    };
+    $('#sbsk').onclick = () => finish(false);
+    draw();
   };
   ask();
 };
