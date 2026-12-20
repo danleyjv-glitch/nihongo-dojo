@@ -95,7 +95,7 @@ const DEF = { newPerDay: 10, goal: 60, voice: 'auto', rate: 0.9, auto: true, ada
 const blank = name => ({ v: 1, name, t: Date.now(), xp: 0, days: {}, srs: {}, gram: {}, read: {}, rv: { n: 0, ok: 0 }, tutorN: 0, gen: [], set: { ...DEF } });
 function fix(s) {
   s.set = { ...DEF, ...(s.set || {}) };
-  for (const k of ['days', 'srs', 'gram', 'read', 'sk', 'q']) s[k] = s[k] || {};
+  for (const k of ['days', 'srs', 'gram', 'read', 'sk', 'q', 'dlg', 'vf']) s[k] = s[k] || {};
   s.ear = typeof s.ear === 'number' ? s.ear : 1; // listening level
   s.rv = s.rv || { n: 0, ok: 0 }; s.gen = s.gen || []; s.xp = s.xp || 0; s.tutorN = s.tutorN || 0;
   return s;
@@ -588,9 +588,10 @@ function route() {
   let base = h, arg = '';
   if (h.startsWith('lesson-')) { base = 'lesson'; arg = h.slice(7); }
   else if (h.startsWith('story-')) { base = 'story'; arg = h.slice(6); }
+  else if (h.startsWith('talk-')) { base = 'talkOne'; arg = h.slice(5); }
   if (!V[base]) base = 'home';
   cur = base;
-  const navKey = base === 'lesson' ? 'lessons' : base === 'story' ? 'stories' : base;
+  const navKey = base === 'lesson' ? 'lessons' : base === 'story' ? 'stories' : base === 'talkOne' ? 'talk' : base;
   $$('#nav a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === '#' + navKey));
   V[base](arg);
   refreshCaps();
@@ -1157,6 +1158,70 @@ V.story = id => {
   }));
   $('#fin').onclick = () => { const first = !S.read[r.id]; S.read[r.id] = 1; addXP(first ? 15 : 5, 'read'); toast(first ? '+15 XP. yoku dekimashita!' : '+5 XP'); location.hash = '#stories'; };
   const del = $('#del'); if (del) del.onclick = () => { S.gen = S.gen.filter(x => x.id !== r.id); delete S.read[r.id]; save(); location.hash = '#stories'; };
+};
+
+// ---------- dialogues: listen, then play one side ----------
+const DLGS = window.DIALOGUES || [];
+const bare = r => String(r).toLowerCase().replace(/^[a-z ]+: /, '').replace(/[^a-z' ]/g, ' ').replace(/\s+/g, ' ').trim();
+V.talk = () => {
+  const grp = [5, 4].map(lv => ({ lv, ds: DLGS.filter(d => d.lv === lv) }));
+  view(`<section class="band"><div class="wrap">
+    <h1>Dialogues</h1>
+    <p class="mut">Everyday conversations. Listen first, then play one side: you see what to say in English and type it in Japanese (English letters).</p>
+    ${grp.map(g => `<h2 style="margin-top:24px">${lvName(g.lv)}</h2><div class="grid">${g.ds.map(d => `<a class="tile" href="#talk-${d.id}"><div class="row" style="justify-content:space-between"><span class="chip">${d.l.length} lines</span>${S.dlg[d.id] ? '<span class="chip mat">Done</span>' : ''}</div><h3 style="margin-top:8px">${esc(d.title)}</h3><p class="small mut">${esc(d.who.join(' and '))}</p></a>`).join('')}</div>`).join('')}
+  </div></section>`);
+};
+V.talkOne = id => {
+  const d = DLGS.find(x => x.id === id); if (!d) { location.hash = '#talk'; return; }
+  let run = 0;
+  const bubble = (ln, i, body) => `<div class="bub ${ln[0] ? 'b1' : 'b0'}" data-i="${i}"><div class="small mut">${esc(d.who[ln[0]])}</div>${body}</div>`;
+  const said = (ln, i) => bubble(ln, i, `<div class="row" style="flex-wrap:nowrap;align-items:flex-start"><span style="flex:1;font-weight:600;line-height:1.6">${gloss(ln[1])}</span>${spk(ln[3])}</div><div class="small mut">${esc(ln[2])}</div>`);
+  view(`<section class="band"><div class="wrap" style="max-width:760px">
+    <a href="#talk" class="small mut">← All dialogues</a>
+    <p class="small mut" style="margin:14px 0 0">${lvName(d.lv)}</p>
+    <h1>${esc(d.title)}</h1>
+    <div class="row" style="margin:12px 0"><button class="sec" id="dl">Listen</button>${d.who.map((w, k) => `<button class="ghost" data-be="${k}">Be ${esc(w)}</button>`).join('')}</div>
+    <div id="chat"></div><div id="dfoot"></div>
+  </div></section>`);
+  const chat = $('#chat'), foot = $('#dfoot');
+  const scroll = () => chat.lastElementChild?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  $('#dl').onclick = async () => {
+    const me = ++run; stopSay(); chat.innerHTML = ''; foot.innerHTML = '';
+    for (let i = 0; i < d.l.length && me === run && cur === 'talkOne'; i++) { chat.insertAdjacentHTML('beforeend', said(d.l[i], i)); scroll(); await say(d.l[i][3]); await new Promise(r => setTimeout(r, 350)); }
+  };
+  $$('[data-be]').forEach(b => b.onclick = async () => {
+    const me = ++run, side = +b.dataset.be; stopSay(); chat.innerHTML = ''; foot.innerHTML = '';
+    let right = 0, mine = 0;
+    for (let i = 0; i < d.l.length && me === run && cur === 'talkOne'; i++) {
+      const ln = d.l[i];
+      if (ln[0] !== side) { chat.insertAdjacentHTML('beforeend', said(ln, i)); scroll(); await say(ln[3]); continue; }
+      mine++;
+      chat.insertAdjacentHTML('beforeend', bubble(ln, i, `<div class="small">Say: <b>“${esc(ln[2])}”</b></div>
+        <div class="row" style="margin-top:6px"><input class="ans-in" data-in autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="type it in English letters" aria-label="Your line" style="flex:1 1 200px;font-family:inherit"><button class="sec sm" data-ck>Check</button><button class="ghost sm" data-sk>Show me</button></div>`));
+      const el = chat.lastElementChild, inp = $('[data-in]', el); scroll(); inp.focus();
+      const ok = await new Promise(res => {
+        const go = skip => {
+          const v = inp.value.trim(); if (!skip && !v) return;
+          const score = skip ? 0 : sim(norm2(bare(v)), norm2(bare(ln[1])));
+          res(score >= .85 ? 2 : score >= .75 ? 1 : 0);
+        };
+        $('[data-ck]', el).onclick = () => go(false); $('[data-sk]', el).onclick = () => go(true);
+        inp.addEventListener('keydown', e => { if (e.key === 'Enter') go(false); });
+      });
+      if (me !== run) return;
+      const typed = inp.value.trim();
+      el.outerHTML = said(ln, i);
+      const shown = chat.lastElementChild;
+      shown.insertAdjacentHTML('beforeend', `<p class="small" style="margin:6px 0 0">${ok === 2 ? '<span class="okt">Correct!</span>' : ok === 1 ? `<span class="okt">Close!</span> <span class="mut">You typed: ${esc(typed)}</span>` : typed ? `<span class="badt">Not quite.</span> <span class="mut">You typed: ${esc(typed)}</span>` : '<span class="mut">Here is the line.</span>'}</p>`);
+      if (ok) { right++; addXP(3, 'talk'); }
+      await say(ln[3]);
+    }
+    if (me !== run) return;
+    const first = !S.dlg[d.id]; S.dlg[d.id] = 1; addXP(first ? 10 : 3, 'talk'); save();
+    foot.innerHTML = `<div class="card" style="margin-top:16px;text-align:center"><h2>otsukaresama!</h2><p>You got ${right} of ${mine} lines.</p><div class="row" style="justify-content:center"><button class="ghost" data-again>Try again</button><button class="ghost" data-other>Play the other side</button><a class="btn pri" href="#talk">More dialogues</a></div></div>`;
+    $('[data-again]', foot).onclick = () => b.click();
+    $('[data-other]', foot).onclick = () => $(`[data-be="${1 - side}"]`).click();
+  });
 };
 
 // ---------- AI TUTOR ----------
